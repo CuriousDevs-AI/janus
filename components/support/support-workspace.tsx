@@ -24,6 +24,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSession } from "@/components/auth/session-provider";
+import { can } from "@/lib/permissions";
 import { useAppStore } from "@/lib/stores/app-store";
 import { assignSupportTicket, createSupportTicket, syncSupportTickets, withServerState, type ServerTicket } from "@/lib/support/ticket-records";
 import { useApi } from "@/lib/api/use-api";
@@ -132,6 +133,7 @@ function OverviewView() {
 
 /** Customer health for every customer on the renewals list: open tickets, escalations, SLA breaches, overdue invoices and renewal timing. */
 function HealthCard() {
+  const seesMoney = can(useSession(), "billing:manage");
   const open = useOpenTickets();
   const customers = useAppStore((state) => state.customers);
   const renewals = useRenewalsStore((state) => state.renewals);
@@ -155,6 +157,7 @@ function HealthCard() {
     <Card>
       <CardHeader><CardTitle className="text-base">Customer health</CardTitle></CardHeader>
       <CardContent className="grid gap-2 text-sm">
+        {!seesMoney ? <p className="text-xs text-muted-foreground">Overdue invoices are not counted: your role does not include Finance.</p> : null}
         {rows.length === 0 ? <p className="text-muted-foreground">No customers yet, so there is no health to show.</p> : null}
         {rows.map(({ id, name, health }) => (
           <div key={id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2 last:border-0">

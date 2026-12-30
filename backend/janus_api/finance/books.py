@@ -37,7 +37,21 @@ from janus_api.rules.service import ensure_open
 
 router = APIRouter(prefix="/v1/finance", tags=["Finance"])
 Billing = Annotated[Actor, Depends(require("billing:manage"))]
-CATEGORIES = ("Travel", "Office", "Utilities", "Repairs", "Other")
+# The same list as EXPENSE_CATEGORIES in lib/stores/finance-store.ts.
+CATEGORIES = (
+    "Travel",
+    "Office",
+    "Utilities",
+    "Repairs",
+    "Rent",
+    "Professional fees",
+    "Marketing",
+    "Courier & freight",
+    "Insurance",
+    "Subscriptions",
+    "Food & beverages",
+    "Other",
+)
 Rupees = Annotated[float, Field(gt=0, le=10**12)]
 
 

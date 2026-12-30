@@ -13,7 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { GST_RATES } from "@/lib/stores/finance-store";
+import { ITEM_GST_RATES } from "@/lib/stores/finance-store";
 import { TODAY, isExpired, stockOn, useOperationsStore, type Dispatch, type PurchaseOrder } from "@/lib/stores/operations-store";
 import { todayIso } from "@/lib/today";
 import { syncBudgetLines } from "@/lib/finance/finance-records";
@@ -778,7 +778,7 @@ function ProductsView() {
             <div className="flex flex-col gap-1.5"><Label htmlFor="it-unit">Unit</Label><Input id="it-unit" value={form.unit} onChange={(e) => set({ unit: e.target.value })} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="it-hsn">HSN</Label><Input id="it-hsn" value={form.hsn} onChange={(e) => set({ hsn: e.target.value })} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="it-rate">Rate (₹)</Label><Input id="it-rate" type="number" min={0} value={form.rate} onChange={(e) => set({ rate: e.target.value })} /></div>
-            <div className="flex flex-col gap-1.5"><Label htmlFor="it-gst">GST</Label><select id="it-gst" className={selectClass} value={form.gstRate} onChange={(e) => set({ gstRate: Number(e.target.value) })}>{GST_RATES.map((rate) => <option key={rate} value={rate}>{rate}%</option>)}</select></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="it-gst">GST</Label><select id="it-gst" className={selectClass} value={form.gstRate} onChange={(e) => set({ gstRate: Number(e.target.value) })}>{ITEM_GST_RATES.map((rate) => <option key={rate} value={rate}>{rate}%</option>)}</select></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="it-reorder">Reorder level</Label><Input id="it-reorder" type="number" min={0} value={form.reorderLevel} onChange={(e) => set({ reorderLevel: e.target.value })} /></div>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.trackBatch} onChange={(e) => set({ trackBatch: e.target.checked })} />Track batch and expiry</label>
           </div>

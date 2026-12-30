@@ -45,7 +45,7 @@ import { syncOperations } from "@/lib/operations/operations-records";
 import { useVendorsStore } from "@/lib/stores/vendors-store";
 import { threeWayMatch } from "@/lib/finance/three-way-match";
 import { workflowRules } from "@/lib/stores/workflow-rules-store";
-import { FUND_OWNER_LIMIT, GST_RATES, agingBucket, dueAmount, bookPayments, cashFlowByMonth, fiscalPeriod, invoiceStatus, invoiceTotals, profitAndLoss, useFinanceStore, type CreditNote, type FundRequest, type Invoice, type InvoiceLine, isExpired, type Quotation, type QuotationAnswer, type AccountMaster, type VendorMaster, type CustomerMaster, type CostCenter } from "@/lib/stores/finance-store";
+import { FUND_OWNER_LIMIT, GST_RATES, agingBucket, billDue, billsOf, contraToBank, creditBeforeGst, gstRateLabel, dueAmount, bookPayments, cashFlowByMonth, fiscalPeriod, invoiceStatus, invoiceTotals, profitAndLoss, useFinanceStore, type CreditNote, type FundRequest, type Invoice, type InvoiceLine, isExpired, type Quotation, type QuotationAnswer, type AccountMaster, type VendorMaster, type CustomerMaster, type CostCenter } from "@/lib/stores/finance-store";
 import { todayIso } from "@/lib/today";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
@@ -527,7 +527,7 @@ function GstView() {
             </tbody>
           </table>
           <div className="grid gap-1 text-sm tabular-nums">
-            <div className="flex justify-between"><span>Output tax on sales</span><span>{money(summary.outputTax)}</span></div>
+            <div className="flex justify-between"><span>Output tax on sales</span><span>{money(summary.outputTax + summary.creditTax)}</span></div>
             <div className="flex justify-between text-xs text-muted-foreground"><span>Less tax on approved credit notes this month</span><span>{money(summary.creditTax)}</span></div>
             <div className="flex justify-between"><span>Input tax on purchases and expenses</span><span>{money(summary.inputTax)}</span></div>
             <div className="flex justify-between font-semibold"><span>Net to check before filing</span><span>{summary.netPayable < 0 ? `-${money(Math.abs(summary.netPayable))}` : money(summary.netPayable)}</span></div>
@@ -541,8 +541,8 @@ function GstView() {
             <p className="text-xs text-muted-foreground">Summary of outward supplies for GSTR-1 filing. Due by the 11th of the next month. Verify with your GST consultant before filing.</p>
             {(() => {
               const monthInv = invoices.filter((i) => !i.cancelled && i.date.startsWith(month));
-              const b2b = monthInv.filter((i) => i.customerCompany);
-              const b2c = monthInv.filter((i) => !i.customerCompany);
+              const b2b = monthInv.filter((i) => i.buyerGstin);
+              const b2c = monthInv.filter((i) => !i.buyerGstin);
               const b2bTotal = b2b.reduce((s, i) => s + invoiceTotals(i).total, 0);
               const b2cTotal = b2c.reduce((s, i) => s + invoiceTotals(i).total, 0);
               const cnInMonth = creditNotes.filter((c) => c.status === "approved" && c.kind !== "write-off" && c.date.startsWith(month));
@@ -566,7 +566,7 @@ function GstView() {
               const eligibleItc = monthBills.filter((b) => !b.itcBlocked).reduce((s, b) => s + (b.gst ?? 0), 0);
               const expItc = expenses.filter((e) => e.date.startsWith(month)).reduce((s, e) => s + e.amount * (e.gstRate / 100), 0);
               return <>
-                <div className="flex justify-between border-b border-border pb-1"><span>Output tax liability</span><span className="tabular-nums">{money(summary.outputTax)}</span></div>
+                <div className="flex justify-between border-b border-border pb-1"><span>Output tax liability (after credit notes)</span><span className="tabular-nums">{money(summary.outputTax)}</span></div>
                 <div className="flex justify-between border-b border-border pb-1"><span>Eligible ITC (bills)</span><span className="tabular-nums">{money(eligibleItc)}</span></div>
                 <div className="flex justify-between border-b border-border pb-1"><span>ITC on expenses</span><span className="tabular-nums">{money(Math.round(expItc * 100) / 100)}</span></div>
                 {blockedItc > 0 ? <div className="flex justify-between border-b border-border pb-1 text-warning"><span>Blocked ITC (Sec 17(5))</span><span className="tabular-nums">{money(blockedItc)}</span></div> : null}
@@ -585,7 +585,7 @@ function GstView() {
  * Every figure comes from a record: cash at bank from the cash flow closing balance, cash in hand from the petty cash
  * float (top-ups less what was paid from it), receivables from invoices still owed, stock at the item rate, payables
  * from bills still owed, and GST from the GST on invoices less approved credit notes and input tax. `pnl.profit` is the
- * profit to date before payroll; locked HR payroll runs are kept apart because the books do not record their payment.
+ * profit to date before payroll; locked HR payroll runs are a cost still owed, because the books do not record their payment.
  */
 function useBookFigures() {
   const invoices = useFinanceStore((state) => state.invoices);
@@ -599,14 +599,16 @@ function useBookFigures() {
   const items = useOperationsStore((state) => state.items);
   const movements = useOperationsStore((state) => state.movements);
   const payrollRuns = useHrPeopleStore((state) => state.payrollRuns);
+  const contra = useFinanceStore((state) => state.contraEntries);
   const pnl = profitAndLoss(invoices, creditNotes, bills, expenses);
-  const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
+  const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps, contra);
   const cash = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
   // A top-up leaves the bank but stays the company's money, as cash in hand.
-  const cashInHand = pettyCashBalance(topUps, expenses);
+  const cashInHand = pettyCashBalance(topUps, expenses) - contraToBank(contra);
   const receivables = invoices.filter((i) => !i.cancelled).reduce((sum, i) => sum + dueAmount(i, creditNotes), 0);
   const stock = items.reduce((sum, item) => sum + stockOn(movements, item.id) * item.rate, 0);
-  const payables = bills.reduce((sum, bill) => sum + Math.max(0, bill.amount - (bill.tds ?? 0) - bill.payments.reduce((paid, p) => paid + p.amount, 0)), 0);
+  const payables = bills.reduce((sum, bill) => sum + billDue(bill), 0);
+  // All TDS taken off bills: recording a challan does not record the money leaving the bank, so it is not taken off here.
   const tdsPayable = bills.reduce((sum, b) => sum + (b.tds ?? 0), 0);
   const outputTax = invoices.filter((i) => !i.cancelled && !i.opening).reduce((sum, inv) => { const t = invoiceTotals(inv); return sum + t.cgst + t.sgst + t.igst; }, 0);
   const creditTax = creditNotes.filter((n) => n.status === "approved" && n.kind !== "write-off").reduce((sum, n) => { const inv = invoices.find((i) => i.id === n.invoiceId); if (!inv) return sum; const t = invoiceTotals(inv); return t.total > 0 ? sum + n.amount * ((t.cgst + t.sgst + t.igst) / t.total) : sum; }, 0);
@@ -621,18 +623,18 @@ function useBookFigures() {
 
 /**
  * The balance sheet to date (plan §8.7 V2, Schedule III layout), the same on the Balance Sheet page and under Profit and
- * loss. Equity is the share capital entered plus reserves and surplus (the profit to date). Fixed assets are not in the
+ * loss. Equity is the share capital entered plus reserves and surplus (the profit to date, after locked payroll). Fixed assets are not in the
  * books yet, so they are left out and any gap shows as the difference.
  */
 function useBalanceSheet() {
-  const { pnl, shareCapital, cash, cashInHand, receivables, stock, payables, gstPayable } = useBookFigures();
-  const reserves = pnl.profit;
+  const { pnl, shareCapital, cash, cashInHand, receivables, stock, payables, tdsPayable, gstPayable, lockedPayroll } = useBookFigures();
+  const reserves = pnl.profit - lockedPayroll;
   const equity = shareCapital + reserves;
-  const liabilities = payables + gstPayable;
+  const liabilities = payables + tdsPayable + gstPayable + lockedPayroll;
   const assets = cash + cashInHand + receivables + stock;
   const liabilitiesAndEquity = equity + liabilities;
   const difference = Math.round((assets - liabilitiesAndEquity) * 100) / 100;
-  return { shareCapital, reserves, equity, payables, gstPayable, liabilities, liabilitiesAndEquity, cash, cashInHand, receivables, stock, assets, difference };
+  return { shareCapital, reserves, equity, payables, tdsPayable, gstPayable, lockedPayroll, liabilities, liabilitiesAndEquity, cash, cashInHand, receivables, stock, assets, difference };
 }
 
 function ShareCapitalForm({ id, label, className }: { id: string; label: string; className: string }) {
@@ -683,7 +685,9 @@ function BalanceSheetView() {
             </SheetSection>
             <SheetSection title="(B) Current Liabilities">
               <SheetRow label="Trade payables (bills still owed)" value={sheet.payables} indent />
+              <SheetRow label="TDS payable (taken off bills)" value={sheet.tdsPayable} indent />
               <SheetRow label="GST payable (net of ITC)" value={sheet.gstPayable} indent />
+              <SheetRow label="Salaries payable (locked payroll)" value={sheet.lockedPayroll} indent />
               <SheetRow label="Total current liabilities" value={sheet.liabilities} bold />
             </SheetSection>
             <SheetRow label="Total equity and liabilities" value={sheet.liabilitiesAndEquity} bold />
@@ -801,7 +805,8 @@ function CashFlowView({ me }: { me: string }) {
   const [amount, setAmount] = React.useState("");
   const [direction, setDirection] = React.useState<"in" | "out">("out");
   const [date, setDate] = React.useState(todayIso());
-  const months = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, pettyCashTopUps);
+  const contra = useFinanceStore((state) => state.contraEntries);
+  const months = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, pettyCashTopUps, contra);
   const lastClosing = months.length > 0 ? months[months.length - 1].closing : openingCash;
 
   async function saveOpening() {
@@ -883,12 +888,7 @@ function ProfitLossView() {
   const [from, setFrom] = React.useState(() => params.get("from") ?? "");
   const [to, setTo] = React.useState(() => params.get("to") ?? "");
   const inPeriod = (date: string) => (!from || date >= from) && (!to || date <= to);
-  const pnl = profitAndLoss(
-    invoices.filter((i) => inPeriod(i.date)),
-    creditNotes.filter((c) => inPeriod(c.date)),
-    bills.filter((b) => inPeriod(b.date)),
-    expenses.filter((e) => inPeriod(e.date)),
-  );
+  const pnl = profitAndLoss(invoices, creditNotes, bills, expenses, inPeriod);
   const lockedRuns = payrollRuns.filter((r) => r.status === "locked" && inPeriod(r.id.replace(/^pay-/, "") + "-01"));
   const payrollNet = lockedRuns.reduce((sum, r) => sum + r.net, 0);
   const reimbursements = paidClaims.filter((c) => inPeriod(c.submittedAt ?? "")).reduce((sum, c) => sum + c.amount, 0);
@@ -940,13 +940,15 @@ function ProfitLossView() {
 
 /** The balance sheet to date under Profit and loss: the same figures as the Balance Sheet page (useBalanceSheet). */
 function BalanceSheetCard() {
-  const { shareCapital, reserves, equity, payables, gstPayable, liabilitiesAndEquity, cash, cashInHand, receivables, stock, assets, difference } = useBalanceSheet();
+  const { shareCapital, reserves, equity, payables, tdsPayable, gstPayable, lockedPayroll, liabilitiesAndEquity, cash, cashInHand, receivables, stock, assets, difference } = useBalanceSheet();
   const rows: [string, number, boolean][] = [
     ["Share capital", shareCapital, false],
     ["Reserves and surplus (profit to date)", reserves, false],
     ["Total equity", equity, true],
     ["Trade payables (bills still owed)", payables, false],
+    ["TDS payable (taken off bills)", tdsPayable, false],
     ["GST payable (net of ITC)", gstPayable, false],
+    ["Salaries payable (locked payroll)", lockedPayroll, false],
     ["Total equity and liabilities", liabilitiesAndEquity, true],
     ["Cash and bank", cash, false],
     ["Cash in hand (petty cash)", cashInHand, false],
@@ -1077,7 +1079,7 @@ function IncomeView() {
   const inMonth = live.filter((i) => i.date.startsWith(month));
   const taxable = inMonth.reduce((s, i) => s + invoiceTotals(i).taxable, 0);
   const gstCollected = inMonth.reduce((s, i) => { const t = invoiceTotals(i); return s + t.cgst + t.sgst + t.igst; }, 0);
-  const credited = creditNotes.filter((c) => c.status === "approved" && c.date.startsWith(month)).reduce((s, c) => s + c.amount, 0);
+  const credited = creditNotes.filter((c) => c.status === "approved" && c.kind !== "write-off" && c.date.startsWith(month)).reduce((s, c) => s + creditBeforeGst(c, invoices), 0);
   const byCustomer = new Map<string, { count: number; taxable: number; total: number }>();
   for (const inv of inMonth) {
     const name = inv.customerCompany || inv.customer;
@@ -1094,7 +1096,7 @@ function IncomeView() {
       <div className="grid gap-3 sm:grid-cols-4">
         <Kpi label="Revenue (ex-GST)" value={money(taxable)} detail={monthLabel(month)} href={to("income")} />
         <Kpi label="GST collected" value={money(gstCollected)} detail="Output tax" />
-        <Kpi label="Credit notes" value={money(credited)} detail="Approved this month" tone={credited > 0 ? "warning" : undefined} />
+        <Kpi label="Credit notes" value={money(credited)} detail="Approved this month, ex-GST" tone={credited > 0 ? "warning" : undefined} />
         <Kpi label="Net revenue" value={money(taxable - credited)} detail="After credit notes" />
       </div>
       <Card>
@@ -1412,12 +1414,12 @@ function DebitNotesView({ me }: { me: string }) {
       <div className="grid gap-3 sm:grid-cols-3">
         <Kpi label="Total debit notes" value={String(notes.length)} detail={`${notes.filter((n) => n.status === "pending").length} pending`} />
         <Kpi label="Pending amount" value={money(totalPending)} detail="Awaiting approval" tone={totalPending > 0 ? "warning" : undefined} />
-        <Kpi label="Approved amount" value={money(totalApproved)} detail="Adjusted against vendors" />
+        <Kpi label="Approved amount" value={money(totalApproved)} detail="Not yet taken off what you owe" />
       </div>
       <Card>
         <CardHeader><CardTitle className="text-base">Raise a debit note</CardTitle></CardHeader>
         <CardContent className="grid gap-3">
-          <p className="text-xs text-muted-foreground">A debit note is raised against a vendor bill when goods are short, defective or the bill amount is wrong. The vendor then owes the company the debit note amount. It needs approval from someone else before it adjusts the payable.</p>
+          <p className="text-xs text-muted-foreground">A debit note is raised against a vendor bill when goods are short, defective or the bill amount is wrong. The vendor then owes the company the debit note amount. It needs approval from someone else. For now it is a record only: approving it does not reduce what the bill, the vendor&apos;s ledger or the Balance Sheet show as owed.</p>
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="flex flex-col gap-1.5"><Label htmlFor="dn-bill">Against bill</Label><select id="dn-bill" className={selectClass} value={billId} onChange={(e) => setBillId(e.target.value)}><option value="">Choose…</option>{bills.map((b) => <option key={b.id} value={b.id}>{b.number} · {b.vendor}</option>)}</select></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="dn-amount">Amount (₹)</Label><Input id="dn-amount" type="number" min={0} value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
@@ -1519,6 +1521,11 @@ function TrialBalanceView() {
   );
 }
 
+/** Said on each page whose records the books do not count, so nobody reads them as posted. */
+function BooksNote({ children }: { children: React.ReactNode }) {
+  return <p className="border border-warning-border bg-warning-muted p-3 text-sm">{children}</p>;
+}
+
 /** Journal entries: manual double-entry bookkeeping adjustments — provisions, year-end, corrections, opening balances. */
 function JournalEntriesView({ me }: { me: string }) {
   const canEdit = can(useSession(), "billing:manage");
@@ -1556,6 +1563,7 @@ function JournalEntriesView({ me }: { me: string }) {
         <Kpi label="Total debits posted" value={money(entries.filter((e) => !e.reversed).reduce((s, e) => s + e.lines.reduce((ls, l) => ls + l.debit, 0), 0))} detail="Active entries" />
         <Kpi label="Reversed" value={String(entries.filter((e) => e.reversed).length)} detail="Cancelled entries" />
       </div>
+      <BooksNote>Journal entries are kept here only: they do not change the Trial Balance, Balance Sheet, Bank Book or Cash Flow yet.</BooksNote>
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
           <CardTitle className="text-base">Journal vouchers</CardTitle>
@@ -1612,12 +1620,9 @@ function JournalEntriesView({ me }: { me: string }) {
 
 /** Financial ratios: key indicators a CFO monitors — liquidity, efficiency, profitability and leverage. */
 function FinancialRatiosView() {
-  const { pnl, shareCapital, cash, cashInHand, receivables: receivable, stock, payables: payable, lockedPayroll } = useBookFigures();
-  const reserves = pnl.profit - lockedPayroll;
-  const equity = shareCapital + reserves;
-
-  const currentAssets = cash + cashInHand + receivable + stock;
-  const currentLiabilities = payable;
+  const { pnl, lockedPayroll } = useBookFigures();
+  // The Balance Sheet's own figures, so both pages show one working capital.
+  const { equity, cash, cashInHand, receivables: receivable, payables: payable, assets: currentAssets, liabilities: currentLiabilities } = useBalanceSheet();
   const currentRatio = currentLiabilities > 0 ? currentAssets / currentLiabilities : null;
   const quickRatio = currentLiabilities > 0 ? (cash + cashInHand + receivable) / currentLiabilities : null;
   const workingCapital = currentAssets - currentLiabilities;
@@ -1673,7 +1678,7 @@ function FinancialRatiosView() {
           </CardContent>
         </Card>
       ))}
-      <Card><CardContent className="p-4 text-sm text-muted-foreground"><p>Ratios are computed from the records in this workspace. DSO and DPO use a 365-day year. Working capital is current assets (cash + receivables + stock) minus current liabilities (payables). Confirm these figures with the company&apos;s accountant.</p></CardContent></Card>
+      <Card><CardContent className="p-4 text-sm text-muted-foreground"><p>Ratios are computed from the records in this workspace. DSO and DPO use a 365-day year. Working capital is current assets (cash + receivables + stock) minus current liabilities (bills, TDS, GST and salaries still owed), as on the Balance Sheet. Confirm these figures with the company&apos;s accountant.</p></CardContent></Card>
     </>
   );
 }
@@ -1706,7 +1711,7 @@ function PartyLedgerView() {
     } else {
       const partyBills = bills.filter((b) => b.vendor === party);
       for (const bill of partyBills) {
-        lines.push({ date: bill.date, type: "Bill", ref: `${bill.number} (${bill.vendorBillNo})`, debit: 0, credit: bill.amount - (bill.tds ?? 0) });
+        lines.push({ date: bill.date, type: "Bill", ref: `${bill.number} (${bill.vendorBillNo})`, debit: 0, credit: bill.amount });
         if (bill.tds) lines.push({ date: bill.date, type: `TDS (${bill.tdsSection ?? ""})`, ref: bill.number, debit: bill.tds, credit: 0 });
         for (const p of bill.payments) lines.push({ date: p.date, type: `Payment (${p.method})`, ref: p.reference, debit: p.amount, credit: 0 });
       }
@@ -1853,7 +1858,7 @@ function RecurringInvoicesView({ me }: { me: string }) {
               <div className="flex flex-col gap-1.5 sm:col-span-2"><Label htmlFor="ri-item">Item / description</Label><Input id="ri-item" value={item} onChange={(e) => setItem(e.target.value)} placeholder="e.g. Monthly SaaS subscription" /></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-hsn">HSN / SAC code</Label><Input id="ri-hsn" value={hsn} onChange={(e) => setHsn(e.target.value)} placeholder="e.g. 998314" /></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-rate">Rate per period (₹)</Label><Input id="ri-rate" type="number" min={0} value={rate} onChange={(e) => setRate(e.target.value)} /></div>
-              <div className="flex flex-col gap-1.5"><Label htmlFor="ri-gst">GST rate</Label><select id="ri-gst" className={selectClass} value={gstRate} onChange={(e) => setGstRate(e.target.value)}>{GST_RATES.map((r) => <option key={r} value={r}>{r}%</option>)}</select></div>
+              <div className="flex flex-col gap-1.5"><Label htmlFor="ri-gst">GST rate</Label><select id="ri-gst" className={selectClass} value={gstRate} onChange={(e) => setGstRate(e.target.value)}>{GST_RATES.map((r) => <option key={r} value={r}>{gstRateLabel(r)}</option>)}</select></div>
               <PlaceOfSupplyField id="ri-state" label="Supply" value={sameState} why={known.why} onChange={setSupply} />
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-freq">Frequency</Label><select id="ri-freq" className={selectClass} value={frequency} onChange={(e) => setFrequency(e.target.value as Frequency)}>{(Object.keys(freqLabel) as Frequency[]).map((f) => <option key={f} value={f}>{freqLabel[f]}</option>)}</select></div>
               <div className="flex flex-col gap-1.5"><Label htmlFor="ri-next">First invoice date</Label><Input id="ri-next" type="date" value={nextDate} onChange={(e) => setNextDate(e.target.value)} /></div>
@@ -2196,7 +2201,7 @@ function VendorMasterView({ me }: { me: string }) {
             <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">Contact</th>
             <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground">Outstanding</th>
           </tr></thead><tbody className="divide-y divide-border">{vendors.map((v) => {
-            const owed = bills.filter((b) => b.vendor.includes(v.name.split(" ")[0])).reduce((s, b) => s + Math.max(0, b.amount - (b.tds ?? 0) - b.payments.reduce((ps, p) => ps + p.amount, 0)), 0);
+            const owed = billsOf(v.name, bills).reduce((s, b) => s + billDue(b), 0);
             return (
               <tr key={v.id} className="hover:bg-surface-2 cursor-pointer" onClick={() => openEdit(v)}>
                 <td className="px-4 py-3"><p className="font-medium">{v.name}</p>{v.msme && <Badge variant="accent" className="text-[10px]">MSME</Badge>}</td>
@@ -2541,6 +2546,7 @@ function PaymentVouchersView({ me }: { me: string }) {
         <Kpi label="Total Paid" value={money(totalPaid)} detail="All payment vouchers" />
         {byMethod.filter((m) => m.total > 0).slice(0, 2).map((m) => <Kpi key={m.method} label={m.method} value={money(m.total)} detail="By method" />)}
       </div>
+      <BooksNote>A payment voucher is a record for your files: it does not change the Bank Book, Trial Balance or Balance Sheet. Record the payment itself on its bill, as an expense, or as a bank movement in Cash Flow.</BooksNote>
       <div className="flex justify-end"><Button size="sm" onClick={() => setAdding(true)}>New payment voucher</Button></div>
       <Card>
         <CardContent className="p-0 overflow-x-auto">
@@ -2608,6 +2614,7 @@ function ReceiptVouchersView({ me }: { me: string }) {
         <Kpi label="Total Receipts" value={String(vouchers.length)} detail="Receipt vouchers" />
         <Kpi label="Total Received" value={money(totalReceived)} detail="All receipt vouchers" />
       </div>
+      <BooksNote>A receipt voucher is a record for your files: it does not change the Bank Book, Trial Balance or Balance Sheet. Record the money itself on its invoice, or as a bank movement in Cash Flow.</BooksNote>
       <div className="flex justify-end"><Button size="sm" onClick={() => setAdding(true)}>New receipt voucher</Button></div>
       <Card>
         <CardContent className="p-0 overflow-x-auto">
@@ -2732,7 +2739,7 @@ function CashBankBookView() {
 
   const cashTxns: Txn[] = [];
   for (const inv of invoices) for (const p of inv.payments) if (p.method === "Cash") cashTxns.push({ date: p.date, particular: `Receipt: ${inv.customer}`, debit: p.amount, credit: 0 });
-  for (const exp of expenses.filter((e) => e.paidFrom === "petty cash")) cashTxns.push({ date: exp.date, particular: `Expense: ${exp.payee}`, debit: 0, credit: exp.amount });
+  for (const exp of expenses.filter((e) => e.paidFrom === "petty cash")) cashTxns.push({ date: exp.date, particular: `Expense: ${exp.payee}`, debit: 0, credit: Math.round(exp.amount * (100 + exp.gstRate)) / 100 });
   for (const t of topUps) cashTxns.push({ date: t.date, particular: "Top-up from bank", debit: t.amount, credit: 0 });
   for (const c of contraEntries) { if (c.from === "bank") cashTxns.push({ date: c.date, particular: `Contra: ${c.narration}`, debit: c.amount, credit: 0 }); else cashTxns.push({ date: c.date, particular: `Contra: ${c.narration}`, debit: 0, credit: c.amount }); }
   cashTxns.sort((a, b) => a.date.localeCompare(b.date));
@@ -2862,6 +2869,7 @@ function AdvancePaymentsView({ me }: { me: string }) {
         <Kpi label="Adjusted" value={money(totalAdjusted)} detail="Against bills" />
         <Kpi label="Unadjusted" value={money(unadjusted)} detail="Pending adjustment" />
       </div>
+      <BooksNote>An advance is tracked here only: it does not change the Bank Book, Trial Balance or Balance Sheet, or what is owed on a bill. Record the money leaving the bank in Cash Flow.</BooksNote>
       <div className="flex justify-end"><Button size="sm" onClick={() => setAdding(true)}>Record advance</Button></div>
       <Card>
         <CardContent className="p-0 overflow-x-auto">
@@ -2912,8 +2920,11 @@ function FyClosingView({ me }: { me: string }) {
   const creditNotes = useFinanceStore((s) => s.creditNotes);
   const bills = useFinanceStore((s) => s.bills);
   const expenses = useFinanceStore((s) => s.expenses);
-  const pl = profitAndLoss(invoices, creditNotes, bills, expenses);
   const currentFy = fiscalPeriod(todayIso());
+  const pl = profitAndLoss(invoices, creditNotes, bills, expenses, (date) => fiscalPeriod(date).fiscalYear === currentFy.fiscalYear);
+  // Every year with records that has ended can be closed; one never closed is listed as open.
+  const years = [...new Set([...invoices, ...bills, ...expenses].map((row) => fiscalPeriod(row.date).fiscalYear))].filter((year) => year < currentFy.fiscalYear && !fyClosings.some((fy) => fy.fiscalYear === year));
+  const listed = [...fyClosings, ...years.map((fiscalYear) => ({ id: `open-${fiscalYear}`, fiscalYear, status: "open" as const, closedBy: undefined, closedAt: undefined, openingBalancesCarried: false, retainedEarnings: profitAndLoss(invoices, creditNotes, bills, expenses, (date) => fiscalPeriod(date).fiscalYear === fiscalYear).profit }))].sort((a, b) => b.fiscalYear.localeCompare(a.fiscalYear));
 
   return (
     <>
@@ -2934,7 +2945,7 @@ function FyClosingView({ me }: { me: string }) {
             <th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground">Retained Earnings</th>
             <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">Opening Balances</th>
             <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground" />
-          </tr></thead><tbody className="divide-y divide-border">{fyClosings.map((fy) => (
+          </tr></thead><tbody className="divide-y divide-border">{listed.length === 0 ? <tr><td colSpan={7} className="px-4 py-6 text-center text-muted-foreground">No earlier financial year has records, so there is nothing to close yet.</td></tr> : null}{listed.map((fy) => (
             <tr key={fy.id}>
               <td className="px-4 py-3 font-medium">{fy.fiscalYear}</td>
               <td className="px-4 py-3"><Badge variant={fy.status === "closed" ? "success" : fy.status === "closing" ? "warning" : "accent"}>{fy.status}</Badge></td>
@@ -2947,7 +2958,7 @@ function FyClosingView({ me }: { me: string }) {
           ))}</tbody></table>
         </CardContent>
       </Card>
-      <Card><CardContent className="p-4 text-sm text-muted-foreground">Financial year closing transfers the current year&apos;s profit or loss to retained earnings, carries forward opening balances to the new year, and locks the closed year from further entries. In India the financial year runs April to March. Close the year only after all adjustments, provisions and audit are complete.</CardContent></Card>
+      <Card><CardContent className="p-4 text-sm text-muted-foreground">Financial year closing transfers the current year&apos;s profit or loss to retained earnings, and carries forward opening balances to the new year. To stop further entries in a closed year, lock it in Period locks. In India the financial year runs April to March. Close the year only after all adjustments, provisions and audit are complete.</CardContent></Card>
     </>
   );
 }
@@ -3145,13 +3156,15 @@ function OverviewView() {
   const outstanding = invoices.reduce((sum, invoice) => sum + dueAmount(invoice, creditNotes), 0);
   const overdue = live.filter((invoice) => invoiceStatus(invoice, creditNotes) === "overdue").reduce((sum, invoice) => sum + dueAmount(invoice, creditNotes), 0);
   const pnl = profitAndLoss(invoices, creditNotes, bills, expenses);
-  const owedToVendors = bills.reduce((sum, b) => sum + Math.max(0, b.amount - (b.tds ?? 0) - b.payments.reduce((s, p) => s + p.amount, 0)), 0);
-  const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps);
+  const owedToVendors = bills.reduce((sum, b) => sum + billDue(b), 0);
+  const contra = useFinanceStore((state) => state.contraEntries);
+  const flow = cashFlowByMonth(invoices, bills, bankEntries, openingCash, expenses, topUps, contra);
   const closing = flow.length > 0 ? flow[flow.length - 1].closing : openingCash;
   const buckets = ["Current", "1–30 days", "31–60 days", "61–90 days", "90+ days"].map((label) => { const inBucket = invoices.filter((invoice) => agingBucket(invoice, creditNotes) === label); return { label, count: inBucket.length, value: inBucket.reduce((sum, invoice) => sum + dueAmount(invoice, creditNotes), 0) }; });
   const widest = Math.max(1, ...buckets.map((bucket) => bucket.value));
   const to = (view: string, extra: Record<string, string> = {}) => workspaceHref("finance-accounting", view, extra);
-  const collectionRate = pnl.netSales > 0 ? Math.round((collected / pnl.netSales) * 100) : 0;
+  // Both with GST: what customers paid of what they were billed.
+  const collectionRate = invoiced > 0 ? Math.round((collected / invoiced) * 100) : 0;
 
   const expByCategory = new Map<string, number>();
   for (const e of expenses) expByCategory.set(e.category, (expByCategory.get(e.category) ?? 0) + e.amount);
@@ -3173,7 +3186,7 @@ function OverviewView() {
         <Kpi label="Invoiced (incl. GST)" value={money(invoiced)} detail={`Collected ${money(collected)}`} href={to("invoices")} />
         <Kpi label="Outstanding" value={money(outstanding)} detail="Who owes what" href={to("receivables")} />
         <Kpi label="Payables" value={money(owedToVendors)} detail={`${bills.filter((b) => b.payments.reduce((s, p) => s + p.amount, 0) < b.amount - (b.tds ?? 0)).length} bills unpaid`} href={to("payables")} />
-        <Kpi label="Collection rate" value={`${collectionRate}%`} detail={`${money(collected)} of ${money(pnl.netSales)}`} tone={collectionRate < 70 ? "warning" : undefined} />
+        <Kpi label="Collection rate" value={`${collectionRate}%`} detail={`${money(collected)} of ${money(invoiced)} billed`} tone={collectionRate < 70 ? "warning" : undefined} />
       </div>
       <Card>
         <CardHeader><CardTitle className="text-base">Receivables aging</CardTitle></CardHeader>
@@ -3443,7 +3456,7 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
                 <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-hsn-${index}`}>HSN</Label><Input id={`inv-hsn-${index}`} aria-label={`HSN ${index + 1}`} placeholder="HSN" value={line.hsn} onChange={(e) => update(index, { hsn: e.target.value })} /></div>
                 <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-qty-${index}`}>Quantity</Label><Input id={`inv-qty-${index}`} aria-label={`Quantity ${index + 1}`} type="number" min={0} value={line.qty} onChange={(e) => update(index, { qty: Number(e.target.value) })} /></div>
                 <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-rate-${index}`}>Rate</Label><Input id={`inv-rate-${index}`} aria-label={`Rate ${index + 1}`} type="number" min={0} value={line.rate} onChange={(e) => update(index, { rate: Number(e.target.value) })} /></div>
-                <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-gst-${index}`}>GST rate</Label><select id={`inv-gst-${index}`} aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate ?? ""} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{line.gstRate === null ? <option value="" disabled>Choose GST</option> : null}{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {rate}%</option>)}</select></div>
+                <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-gst-${index}`}>GST rate</Label><select id={`inv-gst-${index}`} aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate ?? ""} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{line.gstRate === null ? <option value="" disabled>Choose GST</option> : null}{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {gstRateLabel(rate)}</option>)}</select></div>
                 <Button variant="ghost" size="sm" className="col-span-2 self-end sm:col-span-1" disabled={lines.length === 1} onClick={() => setLines((current) => current.filter((_, i) => i !== index))}>Remove</Button>
                 {line.discount ? <p className="col-span-2 text-xs text-muted-foreground sm:col-span-6">Less {money(line.discount)} discount, before GST</p> : null}
               </div>
@@ -3601,6 +3614,7 @@ function CreditNotesView({ me }: { me: string }) {
 }
 
 function FundsView({ me }: { me: string }) {
+  const isOwner = useSession().tenant.role === "owner";
   const lines = useFinanceStore((state) => state.budgetLines);
   const requests = useFinanceStore((state) => state.fundRequests);
   const draws = useFinanceStore((state) => state.draws);
@@ -3694,7 +3708,7 @@ function FundsView({ me }: { me: string }) {
                     <td className="px-4 py-3 text-right">
                       {open ? (
                         <div className="flex justify-end gap-1">
-                          <Button size="sm" variant="secondary" onClick={async () => { const p = await approveFundRequest(request.id, request.status === "pending" ? "owner" : "finance", me); if (p) toast.error(p); else toast.success("Approved"); }}>{request.status === "pending" ? "Owner approve" : "Finance approve"}</Button>
+                          {request.status === "pending" && !isOwner && !request.raisedByOwner ? <span className="self-center text-xs text-muted-foreground">Waiting for the Owner</span> : <Button size="sm" variant="secondary" onClick={async () => { const p = await approveFundRequest(request.id, request.status === "pending" ? "owner" : "finance", me); if (p) toast.error(p); else toast.success("Approved"); }}>{request.status === "pending" ? "Owner approve" : "Finance approve"}</Button>}
                           <Button size="sm" variant="ghost" onClick={() => setRejecting(request)}>Reject</Button>
                         </div>
                       ) : null}

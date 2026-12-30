@@ -105,7 +105,8 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
   const joiningTrend: { key: string; label: string; count: number }[] = [];
   for (let i = 5; i >= 0; i--) {
     const d = new Date(`${today}T12:00:00`);
-    d.setMonth(d.getMonth() - i);
+    // From the 1st: a month back from the 31st would land in the wrong month.
+    d.setMonth(d.getMonth() - i, 1);
     const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
     joiningTrend.push({ key, label: formatDate(new Date(Date.UTC(d.getFullYear(), d.getMonth(), 1, 12)), { month: "short", timeZone: "UTC" }), count: people.filter((e) => e.joiningDate.startsWith(key)).length });
   }

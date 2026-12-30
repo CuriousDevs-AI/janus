@@ -27,7 +27,12 @@ import { type DebitNote, type FixedAsset, type JournalEntry, journalProblem, typ
  * Every amount is INR, rounded to paise. Each company keeps its own records.
  */
 
-export const GST_RATES = [0, 5, 12, 18, 28] as const;
+/** The rates the server accepts (backend core/gst.py), the 22 Sep 2025 slabs first. */
+export const GST_RATES = [0, 5, 18, 40, 0.1, 0.25, 1.5, 3, 6, 12, 28] as const;
+/** Still valid for a few items, but most moved on 22 Sep 2025: worth a second look. */
+export const gstRateLabel = (rate: number) => `${rate}%${rate === 12 || rate === 28 ? " (check)" : ""}`;
+/** The rates a stock item can hold for now (backend operations: whole numbers up to 28). */
+export const ITEM_GST_RATES = [0, 5, 18, 3, 6, 12, 28] as const;
 /** Fund requests above this amount need a second approval from finance. */
 export const FUND_OWNER_LIMIT = 50000;
 
@@ -39,6 +44,8 @@ export interface Payment { id: string; amount: number; method: "UPI" | "Bank tra
 export interface Invoice {
   id: string; number: string; customer: string; customerCompany: string; date: string; dueDate: string;
   sameState: boolean; lines: InvoiceLine[]; payments: Payment[]; createdBy: string; cancelled?: boolean; dealId?: string;
+  /** The buyer's GSTIN: only an invoice with one is to a registered buyer (B2B in GSTR-1). */
+  buyerGstin?: string;
   /** The CRM customer it is for, when it was made for one. */
   customerId?: string;
   /** The server's total, in rupees, which the amount due is worked from, so no paise are left over. */
@@ -53,7 +60,7 @@ export interface CreditNote { id: string; number: string; invoiceId: string; amo
 export interface BudgetLine { id: string; name: string; owner: string; allocated: number; drawn: number }
 export interface FundRequest {
   id: string; number: string; purpose: string; amount: number; lineId: string; requestedBy: string; date: string;
-  status: "pending" | "awaiting_finance" | "approved" | "rejected"; ownerApprovedBy?: string; financeApprovedBy?: string; rejectedBy?: string; rejectedReason?: string;
+  status: "pending" | "awaiting_finance" | "approved" | "rejected"; ownerApprovedBy?: string; financeApprovedBy?: string; raisedByOwner?: boolean; rejectedBy?: string; rejectedReason?: string;
 }
 export interface Draw { id: string; lineId: string; amount: number; note: string; by: string; date: string }
 /** A bank movement that is not in the books: bank charges, loan instalments, capital in. Amount is signed: + in, − out. */
@@ -759,7 +766,8 @@ export const useFinanceStore = create<FinanceState>()(
       closeFiscalYear: (fiscalYear, by) => {
         const existing = get().fyClosings.find((f) => f.fiscalYear === fiscalYear);
         if (existing?.status === "closed") return "This fiscal year is already closed.";
-        const pl = profitAndLoss(get().invoices, get().creditNotes, get().bills, get().expenses);
+        if (fiscalYear >= fiscalPeriod(todayIso()).fiscalYear) return `FY ${fiscalYear} has not ended yet.`;
+        const pl = profitAndLoss(get().invoices, get().creditNotes, get().bills, get().expenses, (date) => fiscalPeriod(date).fiscalYear === fiscalYear);
         const closing: FyClosing = { id: newId("fy"), fiscalYear, status: "closed", closedBy: by, closedAt: todayIso(), retainedEarnings: pl.profit, openingBalancesCarried: true };
         set((state) => ({ fyClosings: [...state.fyClosings.filter((f) => f.fiscalYear !== fiscalYear), closing], trail: withTrail(state.trail, trailEntry("finance", today, by, `Closed FY ${fiscalYear} — retained earnings ${storeMoney(pl.profit)}`)) }));
         return null;
@@ -860,25 +868,37 @@ export function expensePaid(expense: Pick<Expense, "amount" | "gstRate">) {
   return Math.round(expense.amount * (100 + expense.gstRate)) / 100;
 }
 
+/** Cash paid into the bank less cash taken out of it, by contra entry. */
+export const contraToBank = (entries: ContraEntry[]) => entries.reduce((sum, entry) => sum + (entry.from === "cash" ? entry.amount : -entry.amount), 0);
+
+/** What is still owed on a bill: its amount less TDS, which goes to the government, and what was paid. */
+export const billDue = (bill: Bill) => Math.max(0, Math.round((bill.amount - (bill.tds ?? 0) - bill.payments.reduce((sum, p) => sum + p.amount, 0)) * 100) / 100);
+/** A vendor's own bills: the whole name, as two vendors can share its first word. */
+export const billsOf = (vendor: string, bills: Bill[]) => { const key = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase(); return bills.filter((bill) => key(bill.vendor) === key(vendor)); };
+
+/** An approved credit note's amount before GST: its share of its invoice's taxable value. */
+export function creditBeforeGst(note: CreditNote, invoices: Invoice[]) {
+  const invoice = invoices.find((item) => item.id === note.invoiceId);
+  if (!invoice) return 0;
+  const totals = invoiceTotals(invoice);
+  return totals.total > 0 ? note.amount * (totals.taxable / totals.total) : 0;
+}
+
 export function pettyCashBalance(topUps: PettyCashTopUp[], expenses: Expense[]) {
   const topped = topUps.reduce((sum, t) => sum + t.amount, 0);
   const spent = expenses.filter((e) => e.paidFrom === "petty cash").reduce((sum, e) => sum + expensePaid(e), 0);
   return Math.round((topped - spent) * 100) / 100;
 }
 
-export function profitAndLoss(invoices: Invoice[], creditNotes: CreditNote[], bills: Bill[], expenses: Expense[] = []) {
-  const live = invoices.filter((invoice) => !invoice.cancelled);
+/** With `within`, only what is dated in that period; a credit note counts on its own date, whenever its invoice was raised. */
+export function profitAndLoss(invoices: Invoice[], creditNotes: CreditNote[], allBills: Bill[], allExpenses: Expense[] = [], within: (date: string) => boolean = () => true) {
+  const live = invoices.filter((invoice) => !invoice.cancelled && within(invoice.date));
+  const notes = creditNotes.filter((note) => note.status === "approved" && within(note.date));
+  const bills = allBills.filter((bill) => within(bill.date));
+  const expenses = allExpenses.filter((expense) => within(expense.date));
   const sales = live.reduce((sum, invoice) => sum + invoiceTotals(invoice).taxable, 0);
-  const credits = creditNotes
-    .filter((note) => note.status === "approved" && note.kind !== "write-off")
-    .reduce((sum, note) => {
-      const invoice = invoices.find((item) => item.id === note.invoiceId);
-      if (!invoice) return sum;
-      const totals = invoiceTotals(invoice);
-      const taxableShare = totals.total > 0 ? totals.taxable / totals.total : 0;
-      return sum + note.amount * taxableShare;
-    }, 0);
-  const writeOffs = creditNotes.filter((note) => note.status === "approved" && note.kind === "write-off").reduce((sum, note) => sum + note.amount, 0);
+  const credits = notes.filter((note) => note.kind !== "write-off").reduce((sum, note) => sum + creditBeforeGst(note, invoices), 0);
+  const writeOffs = notes.filter((note) => note.kind === "write-off").reduce((sum, note) => sum + note.amount, 0);
   const billCosts = bills.reduce((sum, bill) => sum + bill.amount - (bill.gst ?? 0), 0);
   const expenseCosts = expenses.reduce((sum, e) => sum + e.amount, 0);
   const costs = billCosts + expenseCosts + writeOffs;
@@ -894,7 +914,7 @@ export interface CashFlowMonth { month: string; receipts: number; payments: numb
  * Cash flow by month (plan §8.7 V2). Receipts are customer payments recorded on invoices; payments are bill
  * payments; other is bank movements entered by hand. Closing cash starts from the opening cash.
  */
-export function cashFlowByMonth(invoices: Invoice[], bills: Bill[], bankEntries: BankEntry[], openingCash: number, expenses: Expense[] = [], topUps: PettyCashTopUp[] = []): CashFlowMonth[] {
+export function cashFlowByMonth(invoices: Invoice[], bills: Bill[], bankEntries: BankEntry[], openingCash: number, expenses: Expense[] = [], topUps: PettyCashTopUp[] = [], contra: ContraEntry[] = []): CashFlowMonth[] {
   const byMonth = new Map<string, { receipts: number; payments: number; other: number }>();
   const add = (date: string, key: "receipts" | "payments" | "other", amount: number) => {
     const month = date.slice(0, 7);
@@ -907,6 +927,7 @@ export function cashFlowByMonth(invoices: Invoice[], bills: Bill[], bankEntries:
   for (const entry of bankEntries) add(entry.date, "other", entry.amount);
   for (const expense of expenses.filter((e) => e.paidFrom === "bank")) add(expense.date, "payments", expensePaid(expense));
   for (const topUp of topUps) add(topUp.date, "payments", topUp.amount);
+  for (const entry of contra) add(entry.date, "other", contraToBank([entry]));
   const round = (value: number) => Math.round(value * 100) / 100;
   let closing = openingCash;
   return [...byMonth.keys()].sort().map((month) => {
