@@ -7,7 +7,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { toast } from "sonner";
-import { ArrowRight, KeyRound } from "lucide-react";
+import { ArrowRight, KeyRound, LockKeyhole, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -166,12 +166,16 @@ export default function LoginPage() {
       <form onSubmit={handleSubmit(onSubmit)} className="flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="email">Email or username</Label>
-          <Input
-            id="email"
-            autoComplete="username"
-            placeholder="you@company.com or your username"
-            {...register("email")}
-          />
+          <div className="relative">
+            <Mail className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input
+              id="email"
+              autoComplete="username"
+              placeholder="you@company.com or your username"
+              className="h-10 border-border pl-10"
+              {...register("email")}
+            />
+          </div>
           {errors.email && (
             <p className="text-[11px] text-danger">{errors.email.message}</p>
           )}
@@ -186,28 +190,35 @@ export default function LoginPage() {
               Forgot password?
             </Link>
           </div>
-          <PasswordInput
-            id="password"
-            autoComplete="current-password"
-            placeholder="Your password"
-            {...register("password")}
-          />
+          <div className="relative">
+            <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 z-10 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <PasswordInput
+              id="password"
+              autoComplete="current-password"
+              placeholder="Your password"
+              className="h-10 border-border pl-10"
+              {...register("password")}
+            />
+          </div>
           {errors.password && (
             <p className="text-[11px] text-danger">{errors.password.message}</p>
           )}
         </div>
 
-        <Button type="submit" size="lg" className="mt-1 w-full" disabled={isSubmitting}>
+        <Button type="submit" size="lg" className="mt-1 h-10 w-full" disabled={isSubmitting}>
           {isSubmitting ? "Signing in…" : "Sign in"}
           {!isSubmitting && <ArrowRight className="size-3.5" />}
         </Button>
-        <Button type="button" variant="secondary" className="w-full" onClick={() => setSsoMode(true)}>
+        <Button type="button" variant="secondary" className="h-10 w-full" onClick={() => setSsoMode(true)}>
           <KeyRound className="size-3.5" />Continue with SSO
         </Button>
       </form>
       )}
 
-      <p className="border-t border-border pt-5 text-center text-[12px] text-muted-foreground">
+      <div className="flex items-center gap-3 text-[11px] font-medium text-muted-foreground" aria-hidden>
+        <span className="h-px flex-1 bg-border" />OR<span className="h-px flex-1 bg-border" />
+      </div>
+      <p className="text-center text-[13px] text-muted-foreground">
         Don&apos;t have a workspace?{" "}
         <Link href="/signup" className="text-accent hover:underline">
           Create account

@@ -1,0 +1,145 @@
+/* Sign-in pages only: the blue-white setting and the glass cube. Corners stay square, as everywhere. */
+.root {
+  --surface-2: #f4f7fc;
+  --surface-3: #e8edf6;
+  --border: #dbe4f3;
+  --page: linear-gradient(115deg, #f3f7ff 0%, #ffffff 34%, #eaf2ff 62%, #ffffff 100%);
+  --wave-a: rgba(37, 99, 235, 0.22);
+  --wave-b: rgba(37, 99, 235, 0.05);
+  --edge: rgba(255, 255, 255, 0.95);
+  --glass-hi: rgba(255, 255, 255, 0.9);
+  --glass-lo: rgba(150, 190, 255, 0.55);
+  --glass-deep: rgba(37, 99, 235, 0.72);
+  --panel: rgba(255, 255, 255, 0.72);
+  --line: rgba(37, 99, 235, 0.32);
+  --glow: rgba(37, 99, 235, 0.32);
+  --card-shadow: 0 24px 60px -20px rgba(30, 80, 190, 0.28);
+  --mark: #1d56e0;
+  background: var(--page);
+}
+:global(html.dark) .root {
+  --surface-2: #1a1d28;
+  --surface-3: #242836;
+  --border: #2a3042;
+  --page: linear-gradient(115deg, #0c1020 0%, #0c0e14 40%, #0e1530 70%, #0c0e14 100%);
+  --wave-a: rgba(37, 99, 235, 0.34);
+  --wave-b: rgba(37, 99, 235, 0.03);
+  --edge: rgba(150, 185, 255, 0.55);
+  --glass-hi: rgba(120, 165, 255, 0.36);
+  --glass-lo: rgba(37, 99, 235, 0.3);
+  --glass-deep: rgba(37, 99, 235, 0.6);
+  --panel: rgba(19, 24, 38, 0.72);
+  --line: rgba(110, 155, 255, 0.4);
+  --glow: rgba(37, 99, 235, 0.42);
+  --card-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.7);
+  --mark: #dce8ff;
+}
+@media (prefers-color-scheme: dark) {
+  :global(html:not(.light)) .root {
+    --surface-2: #1a1d28;
+    --surface-3: #242836;
+    --border: #2a3042;
+    --page: linear-gradient(115deg, #0c1020 0%, #0c0e14 40%, #0e1530 70%, #0c0e14 100%);
+    --wave-a: rgba(37, 99, 235, 0.34);
+    --wave-b: rgba(37, 99, 235, 0.03);
+    --edge: rgba(150, 185, 255, 0.55);
+    --glass-hi: rgba(120, 165, 255, 0.36);
+    --glass-lo: rgba(37, 99, 235, 0.3);
+    --glass-deep: rgba(37, 99, 235, 0.6);
+    --panel: rgba(19, 24, 38, 0.72);
+    --line: rgba(110, 155, 255, 0.4);
+    --glow: rgba(37, 99, 235, 0.42);
+    --card-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.7);
+    --mark: #dce8ff;
+  }
+}
+
+.waves { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.waves stop:first-child { stop-color: var(--wave-a); }
+.waves stop:last-child { stop-color: var(--wave-b); }
+
+/* The form's box on every sign-in page. */
+.card > * { padding: 24px; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--card-shadow); }
+@media (min-width: 640px) { .card > * { padding: 32px; } }
+
+.point { border: 1px solid transparent; transition: background-color 0.2s, border-color 0.2s; }
+.point[data-on] { background: var(--panel); border-color: var(--border); }
+.pointIcon { background: var(--panel); border: 1px solid var(--border); }
+.caption { background: var(--panel); border: 1px solid var(--border); }
+.pause { border: 1px solid var(--border); }
+
+.stage {
+  position: relative;
+  width: 100%;
+  height: 440px;
+  perspective: 1100px;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  --rx: -22deg;
+  --ry: -14deg;
+  --size: 0.78;
+}
+.stage:active { cursor: grabbing; }
+@media (min-width: 1500px) { .stage { --size: 0.95; height: 500px; } }
+
+.glow { position: absolute; inset: 18% 8% 6%; background: radial-gradient(closest-side, var(--glow), transparent); filter: blur(28px); }
+.world, .at, .box, .float { position: absolute; transform-style: preserve-3d; }
+.world { left: 50%; top: 46%; transform: scale3d(var(--size), var(--size), var(--size)) rotateX(var(--rx)) rotateY(var(--ry)); }
+.at > div:first-child { transform-style: preserve-3d; }
+
+.face { position: absolute; display: flex; align-items: center; justify-content: center; border: 1px solid var(--edge); }
+.front { background: linear-gradient(150deg, var(--glass-hi), var(--glass-lo)); }
+.flank { background: linear-gradient(150deg, var(--glass-lo), var(--glass-deep)); }
+.top { background: linear-gradient(135deg, var(--glass-hi), var(--glass-lo)); }
+.bottom { background: var(--glass-deep); }
+
+.core .face { border-width: 2px; }
+.core .front { color: var(--mark); }
+.core .flank { color: #fff; }
+.slab .face { background: linear-gradient(120deg, var(--glass-lo), transparent 130%); }
+.slabMid .face { background: linear-gradient(120deg, var(--glass-deep), var(--glass-lo)); }
+.small .face { color: var(--mark); transition: background-color 0.25s, color 0.25s; }
+.small .flank { color: #fff; }
+[data-lit] > div > .small .face { background: #2563eb; color: #fff; }
+
+.orbit { position: absolute; width: 436px; height: 436px; margin: -218px 0 0 -218px; border: 1px solid var(--line); border-radius: 50%; transform: rotateX(90deg); }
+.float { animation: float 6s ease-in-out infinite; }
+@keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-9px); } }
+
+.tag {
+  position: absolute;
+  width: 76px;
+  height: 84px;
+  margin: -34px 0 0 -38px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  /* Names at the back fade out, so they never sit on top of the ones in front. */
+  opacity: clamp(0, 0.35 + 1.6 * cos(var(--turn) + var(--ry)), 1);
+  transform: rotateY(calc(-1 * var(--turn) - var(--ry))) rotateX(calc(-1 * var(--rx))) translateZ(38px);
+}
+.tag > span { padding: 0 5px; background: var(--panel); }
+.tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .float { animation: none; }
+  .pause { display: none; }
+}
+
+/* Beside both the heading and the points. */
+.sceneArea { grid-column: 2; grid-row: 1 / span 2; }
+
+/* Short laptop screens: tighter, so nothing scrolls. */
+@media (min-width: 1024px) and (max-height: 780px) {
+  .side { padding-top: 24px; padding-bottom: 24px; gap: 12px; }
+  .side .intro { margin-bottom: 12px; }
+  .side .intro p { margin-top: 10px; font-size: 14px; line-height: 21px; }
+  .side .point { padding: 6px 10px; }
+  .side .foot { display: none; }
+  .stage { height: 380px; --size: 0.74; }
+}
