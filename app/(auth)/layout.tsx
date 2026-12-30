@@ -1,13 +1,14 @@
 import Link from "next/link";
-import { Bot, MessagesSquare, Workflow } from "lucide-react";
+import { Bot, Building2, IndianRupee, Users } from "lucide-react";
 import { CuriousdevsLogo } from "@/components/shared/curiousdevs-logo";
 
 /** Every sign-in page: the brand and what Janus does on the left (wide screens), the form on the
  * right. On a phone it is one column with the logo on top. */
 const POINTS = [
-  { icon: MessagesSquare, title: "Every enquiry in one place", text: "IndiaMART, JustDial, Meta, WhatsApp, website forms and calls land as leads, routed to the right person." },
-  { icon: Bot, title: "AI that works from your records", text: "Ask in English or Hinglish. Janus answers from your CRM, drafts replies and prepares the next step for you to approve." },
-  { icon: Workflow, title: "Follow-ups that run themselves", text: "Workflows, sequences, GST quotes and reminders, with every change kept in the audit log." },
+  { icon: Building2, title: "Every team in one place", text: "Sales, finance, HR, projects, inventory and support share one login, and each person sees only what their role allows." },
+  { icon: IndianRupee, title: "From enquiry to payment", text: "Leads from IndiaMART, Meta, WhatsApp and calls become deals, GST quotes and invoices, with payments and expenses tracked." },
+  { icon: Users, title: "People and daily work", text: "Attendance, leave, payroll, tasks and approvals, with changes kept in the audit log." },
+  { icon: Bot, title: "AI that helps, you decide", text: "Ask in English or Hinglish. Janus answers from your customer records and documents, and prepares the next step for you to approve." },
 ];
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
@@ -28,7 +29,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         <div className="relative z-10 max-w-lg">
           <CuriousdevsLogo className="mb-8 size-20 text-accent" loading />
           <h2 className="text-[34px] font-semibold leading-[1.15] tracking-tight text-foreground xl:text-[40px]">
-            Your customer operations,
+            Your whole business,
             <br />
             <span className="text-accent">with intelligence built in.</span>
           </h2>

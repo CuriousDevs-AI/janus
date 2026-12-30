@@ -14,9 +14,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Janus — AI-Native Customer Operations",
+  title: "Janus — Business Management",
   description:
-    "Janus by CuriousDevs connects lead capture, CRM, communication, support, and AI automation into one customer operations system.",
+    "Janus by CuriousDevs runs your whole business in one place: sales, finance, HR, projects, inventory and support, with AI built in.",
   // Installable app: the manifest is app/manifest.ts; these are what iPhone and iPad read instead.
   applicationName: "Janus",
   appleWebApp: { capable: true, title: "Janus", statusBarStyle: "default" },
