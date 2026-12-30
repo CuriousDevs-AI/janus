@@ -21,7 +21,7 @@ function Brand({ className }: { className?: string }) {
  * page, so the keyboard and screen readers reach it before the rest. */
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className={cn(styles.root, "relative grid min-h-dvh flex-1 overflow-x-clip lg:grid-cols-[minmax(0,1fr)_minmax(0,460px)] 2xl:grid-cols-[minmax(0,1fr)_minmax(0,600px)]")}>
+    <div className={cn(styles.root, "relative grid min-h-dvh flex-1 overflow-x-clip lg:grid-cols-[minmax(0,580px)_minmax(0,460px)] lg:justify-center xl:grid-cols-[minmax(0,1fr)_minmax(0,460px)] xl:px-[max(0px,calc((100vw-1460px)/2))] 2xl:grid-cols-[minmax(0,1fr)_minmax(0,490px)]")}>
       <svg className={styles.waves} viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden>
         <defs>
           <linearGradient id="auth-wave-1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" /><stop offset="1" /></linearGradient>
@@ -36,10 +36,10 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         <main className={cn(styles.card, "w-full max-w-[440px]")}>{children}</main>
       </div>
 
-      <aside className={cn(styles.side, "relative hidden flex-col justify-between gap-8 p-10 lg:order-1 lg:flex xl:pl-14 xl:pr-0")}>
+      <aside className={cn(styles.side, "relative hidden flex-col justify-between gap-6 self-center p-10 lg:order-1 lg:flex xl:pl-12 xl:pr-0")}>
         <Brand className="px-2.5" />
-        <div className="grid items-center gap-x-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-          <div className={cn(styles.intro, "relative z-10 mb-6 max-w-[540px] self-end px-2.5")}>
+        <div className="grid items-center gap-x-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] 2xl:grid-cols-[minmax(0,480px)_minmax(0,1fr)]">
+          <div className={cn(styles.intro, "relative z-10 mb-4 max-w-[540px] self-end px-2.5")}>
             <h2 className="whitespace-nowrap text-[34px] font-semibold leading-[1.15] tracking-tight text-foreground xl:text-[31px] min-[1440px]:text-[36px] 2xl:text-[41px]">
               Your whole business,
               <br />

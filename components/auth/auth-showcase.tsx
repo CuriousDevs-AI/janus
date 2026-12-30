@@ -119,11 +119,11 @@ export function AuthShowcase() {
 
   return (
     <>
-      <ul className="relative z-10 grid max-w-[500px] gap-1.5 xl:col-start-1">
+      <ul className="relative z-10 grid max-w-[500px] gap-0.5 xl:col-start-1">
         {POINTS.map(({ id, title, text }) => {
           const Icon = POINT_ICONS[id];
           return (
-            <li key={id} onPointerEnter={() => pointAt(id)} onPointerLeave={() => pointAt(null)} className={cn(styles.point, "flex gap-4 p-2.5")} data-on={point === id || undefined}>
+            <li key={id} onPointerEnter={() => pointAt(id)} onPointerLeave={() => pointAt(null)} className={cn(styles.point, "flex gap-3.5 px-2.5 py-2")} data-on={point === id || undefined}>
               <span className={cn(styles.pointIcon, "flex size-10 shrink-0 items-center justify-center text-accent")}><Icon className="size-[18px]" aria-hidden /></span>
               <span>
                 <span className="block text-[15px] font-semibold text-foreground">{title}</span>
