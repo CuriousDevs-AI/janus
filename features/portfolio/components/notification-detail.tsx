@@ -39,6 +39,7 @@ function destination(to: string) {
   if (to.includes("hr-people")) return `HR & People › ${view === "approvals" ? "Leave approvals" : view === "expenses" ? "Expense claims" : "Overview"}`;
   if (to.includes("projects-delivery")) return "Projects & Delivery";
   if (to.includes("operations-inventory")) return "Operations & Inventory";
+  if (to.includes("it-infrastructure")) return `IT & Infrastructure › ${view === "changes" ? "Changes" : "Overview"}`;
   if (to.startsWith("/tickets") || to.includes("customer-support")) return "Customer Support › Tickets";
   if (to.startsWith("/approvals")) return "Approvals";
   if (to.startsWith("/automations")) return "Workflows › Runs waiting for approval";

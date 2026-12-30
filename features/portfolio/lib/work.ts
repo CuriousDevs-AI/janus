@@ -6,7 +6,6 @@
 
 import { inr, monthsOrPart } from "@/features/portfolio/lib/format";
 import type { PortfolioCompany } from "@/features/portfolio/types";
-import { workspaceDefinitions } from "@/lib/workspace-config";
 import { companyDay } from "@/lib/format";
 
 export type WorkKind = "approve" | "collect" | "pay" | "tax" | "file" | "renew" | "books" | "fix" | "deliver" | "support" | "stock";
@@ -36,13 +35,14 @@ export const workKinds: Record<WorkKind, string> = {
   stock: "Stock",
 };
 
-const isActive = (id: string) => workspaceDefinitions.find((w) => w.id === id)?.status === "active";
-const FINANCE = isActive("finance-accounting") ? "/workspace/finance-accounting" : "/portfolio?view=finance";
+/** "Credit notes" inside a sentence, but "IT changes" as it is. */
+const lowerFirst = (label: string) => /^[A-Z]{2}/.test(label) ? label : label.toLowerCase();
+const FINANCE = "/workspace/finance-accounting";
 const today = companyDay();
 
-const OPS = isActive("operations-inventory") ? "/workspace/operations-inventory?workspace=operations-inventory" : "/portfolio?view=overview";
-const PROJECTS = isActive("projects-delivery") ? "/workspace/projects-delivery?workspace=projects-delivery" : "/portfolio?view=overview";
-const TICKETS = isActive("customer-support") ? "/workspace/customer-support?view=tickets" : "/portfolio?view=overview";
+const OPS = "/workspace/operations-inventory?workspace=operations-inventory";
+const PROJECTS = "/workspace/projects-delivery?workspace=projects-delivery";
+const TICKETS = "/workspace/customer-support?view=tickets&workspace=customer-support";
 
 export function workFor(list: PortfolioCompany[]): WorkItem[] {
   const items: WorkItem[] = [];
@@ -51,7 +51,7 @@ export function workFor(list: PortfolioCompany[]): WorkItem[] {
     for (const entry of company.approvals) {
       // One that waits for someone else (a credit note the reader raised) is not theirs to do.
       if (entry.waitingFor) continue;
-      add({ kind: "approve", priority: entry.count > 5 ? "high" : "medium", title: `${entry.count} ${(entry.count === 1 ? entry.one : entry.label).toLowerCase()} waiting`, detail: "Decide it in the company, where its rules apply.", due: null, to: entry.to });
+      add({ kind: "approve", priority: entry.count > 5 ? "high" : "medium", title: `${entry.count} ${lowerFirst(entry.count === 1 ? entry.one : entry.label)} waiting`, detail: "Decide it in the company, where its rules apply.", due: null, to: entry.to });
     }
     const money = company.money;
     if (money && money.overdueInvoices > 0) {
@@ -59,7 +59,7 @@ export function workFor(list: PortfolioCompany[]): WorkItem[] {
       add({ kind: "collect", priority: late ? "high" : "medium", title: `Collect ${inr(Number(money.overdue))} past due`, detail: `${money.overdueInvoices} invoice${money.overdueInvoices === 1 ? "" : "s"}${late ? `, ${inr(Number(money.ageing.over60))} more than 60 days late` : ""}.`, due: null, to: `${FINANCE}?view=receivables&workspace=finance-accounting` });
     }
     const billsLate = Number(money?.payableLate ?? 0);
-    const billsSoon = Math.max(0, Number(money?.payableDueThisWeek ?? 0) - billsLate);
+    const billsSoon = Number(money?.payableDueThisWeek ?? 0);
     if (billsLate > 0) add({ kind: "pay", priority: "high", title: `Pay ${inr(billsLate)} of supplier bills already late`, detail: billsSoon ? `${inr(billsSoon)} more falls due within 7 days.` : "Past their due dates.", due: null, to: `${FINANCE}?view=payables&workspace=finance-accounting` });
     else if (billsSoon > 0) add({ kind: "pay", priority: "medium", title: `Pay ${inr(billsSoon)} of supplier bills`, detail: "Due within the next 7 days.", due: null, to: `${FINANCE}?view=payables&workspace=finance-accounting` });
 

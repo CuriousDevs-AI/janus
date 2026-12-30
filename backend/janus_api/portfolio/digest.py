@@ -174,7 +174,7 @@ def company_lines(company: schemas.CompanySummary, deal_value: bool = True) -> l
         )
     if money is not None:
         late = Decimal(money.payableLate)
-        soon = Decimal(money.payableDueThisWeek) - late
+        soon = Decimal(money.payableDueThisWeek)
         lines += [
             f"  Customers owe: {inr(money.receivable)}, of which {inr(money.overdue)} is past due"
             f" on {money.overdueInvoices} invoice{'' if money.overdueInvoices == 1 else 's'}",

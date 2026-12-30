@@ -23,6 +23,11 @@ def _count(number: int, one: str, many: str | None = None) -> str:
     return f"{number} {one if number == 1 else many or one + 's'}"
 
 
+def in_words(label: str) -> str:
+    """A label inside a sentence: "credit notes", but "IT changes" as it is."""
+    return label if label[:2].isupper() else label.lower()
+
+
 def _day(iso: str) -> str:
     value = date.fromisoformat(iso)
     return f"{value.day} {value:%b}"
@@ -89,13 +94,11 @@ def attention(
     )
     if money and bills_late > 0:
         add(
-            "high" if bills_late * 100 >= bills_week * limits.lateBillsRedShare else "medium",
+            "high"
+            if bills_late * 100 >= (bills_late + bills_week) * limits.lateBillsRedShare
+            else "medium",
             f"{inr(bills_late)} of supplier bills already late"
-            + (
-                f", {inr(bills_week - bills_late)} more due within 7 days"
-                if bills_week > bills_late
-                else ""
-            ),
+            + (f", {inr(bills_week)} more due within 7 days" if bills_week > 0 else ""),
             f"{FINANCE}?view=payables&workspace=finance-accounting",
         )
     elif money and bills_week > 0:
@@ -112,7 +115,7 @@ def attention(
             "high" if waiting > limits.approvalsRedAbove else "medium",
             f"{_count(waiting, 'approval')} waiting: "
             + ", ".join(
-                _count(item.count, item.one.lower(), item.label.lower()) for item in approvals
+                _count(item.count, in_words(item.one), in_words(item.label)) for item in approvals
             ),
             approvals[0].to if len(approvals) == 1 else APPROVALS,
         )

@@ -1394,7 +1394,7 @@ async def test_late_supplier_bills_are_told_apart_from_bills_due_soon(
         "companies"
     ][0]
     assert company["money"]["payableLate"] == "700.00"
-    assert company["money"]["payableDueThisWeek"] == "1000.00"
+    assert company["money"]["payableDueThisWeek"] == "300.00"
     line = next(item for item in company["attention"] if "supplier bills" in item["text"])
     assert line["text"] == "₹700 of supplier bills already late, ₹300 more due within 7 days"
     assert line["severity"] == "high"
@@ -1706,6 +1706,30 @@ async def test_gst_to_pay_counts_credit_notes_carried_credit_and_blocked_credit(
     assert (await gst())["thisMonth"]["payable"] == "-40.00"
     assert (await client.put(url, headers=owner.headers, json={"blocked": True})).status_code == 200
     assert (await gst())["thisMonth"]["blocked"] == "20.00"
+    # An expense's GST is input credit too, as on the company's own GST page: 18% of ₹50 is ₹9.
+    spent = await client.post(
+        "/v1/finance/expenses",
+        headers=owner.headers,
+        json={
+            "date": today.isoformat(),
+            "category": "Travel",
+            "payee": "Taxi",
+            "amount": "50",
+            "gstRate": 18,
+            "paidFrom": "bank",
+        },
+    )
+    assert spent.status_code == 201, spent.text
+    assert (await gst())["thisMonth"]["input"] == "39.00"
+    # The chart's month holds what the period's books do: the note before GST, and the expense.
+    trend = await client.get(
+        "/v1/portfolio/trends", headers=owner.headers, params={"unit": "month", "count": 6}
+    )
+    assert trend.status_code == 200, trend.text
+    month = trend.json()["companies"][0]["points"][-1]
+    summary = await client.get("/v1/portfolio/summary", headers=owner.headers)
+    books = summary.json()["companies"][0]["books"]["current"]
+    assert (month["netSales"], month["costs"]) == (books["netSales"], books["costs"])
 
 
 async def test_the_worker_emails_once_when_a_company_turns_red(

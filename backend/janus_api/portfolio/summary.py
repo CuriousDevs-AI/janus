@@ -91,7 +91,7 @@ APPROVALS: dict[str, tuple[str, str, str]] = {
     "it_changes": (
         "IT changes",
         "IT change",
-        "/workspace/it-infrastructure?workspace=it-infrastructure",
+        "/workspace/it-infrastructure?view=changes&workspace=it-infrastructure",
     ),
     # The Workflows page lists each waiting run with Approve and Turn down (#approvals).
     "workflow_runs": (

@@ -33,6 +33,7 @@ from janus_api.org import service as org_service
 from janus_api.portfolio import ai_keys, knowledge, schemas
 from janus_api.portfolio import summary as portfolio
 from janus_api.portfolio.access import enter_company, readable_companies
+from janus_api.portfolio.attention import in_words
 from janus_api.portfolio.models import PortfolioQuestion
 from janus_api.portfolio.periods import inr
 
@@ -304,7 +305,7 @@ def facts_for(view: schemas.PortfolioSummary) -> list[schemas.Source]:
             add(
                 n,
                 f"{n} owes suppliers {inr(m.payable)}; {inr(m.payableLate)} already late,"
-                f" {inr(m.payableDueThisWeek)} due within 7 days including the late ones.",
+                f" {inr(m.payableDueThisWeek)} more due within 7 days.",
             )
         cur, prev = c.period.current, c.period.previous
         add(
@@ -360,7 +361,7 @@ def facts_for(view: schemas.PortfolioSummary) -> list[schemas.Source]:
         if not c.complianceSetUp:
             add(n, f"{n} has no filings set up in Janus, so filings are not tracked.")
         for approval in c.approvals:
-            add(n, f"{n} waiting for a decision: {approval.count} {approval.label.lower()}.")
+            add(n, f"{n} waiting for a decision: {approval.count} {in_words(approval.label)}.")
         if c.stock:
             add(
                 n,

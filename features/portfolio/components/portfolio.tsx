@@ -152,7 +152,7 @@ export function Portfolio() {
     {owner && <SetupBanner />}
     <PageHeader title={title} description={description} actions={list.length > 0 && <div className="flex flex-wrap gap-2">{summary.data && periodViews.includes(view) && <ExportButtons list={list} period={summary.data.period} />}</div>} />
     <div className="flex flex-col gap-6 px-6 pb-10">
-      {!summary.loading && !summary.error && summary.data && list.length > 0 && periodViews.includes(view) && <PeriodBar period={summary.data.period} chosen={period} updating={summary.stale} />}
+      {!summary.loading && !summary.error && summary.data && list.length > 0 && (periodViews.includes(view) || view === "intelligence") && <PeriodBar period={summary.data.period} chosen={period} updating={summary.stale} />}
       <div aria-busy={summary.stale} className={`flex flex-col gap-6 transition-opacity duration-200 ${summary.stale ? "pointer-events-none opacity-50" : ""}`}>{body()}</div>
     </div>
     {adding && <AddCompany onClose={() => setAdding(false)} />}

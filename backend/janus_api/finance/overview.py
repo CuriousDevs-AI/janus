@@ -20,8 +20,10 @@ from sqlalchemy import (
     and_,
     cast,
     func,
+    literal,
     or_,
     select,
+    union_all,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,6 +42,7 @@ from janus_api.finance.models import (
     FinancePayrollPosting,
     FinancePettyCashTopUp,
 )
+from janus_api.org import overview as org
 
 
 @dataclass(frozen=True)
@@ -52,7 +55,7 @@ class Money:
     late_31_60: int
     late_over_60: int
     payable: int
-    # Unpaid bills past their due date, and those due within 7 days including the late ones.
+    # Unpaid bills past their due date, and those due from today to 7 days on: no bill is in both.
     payable_late: int
     payable_due_this_week: int
     # Still unpaid more than nine months after the invoice date: for an exporter, the time FEMA
@@ -169,7 +172,9 @@ async def money(db: AsyncSession, tenant_id: int, today: date) -> Money:
         late_over_60=buckets[2],
         payable=sum(max(0, int(balance)) for _, balance in bills),
         payable_late=sum(max(0, int(balance)) for due, balance in bills if due < today),
-        payable_due_this_week=sum(max(0, int(balance)) for due, balance in bills if due <= week),
+        payable_due_this_week=sum(
+            max(0, int(balance)) for due, balance in bills if today <= due <= week
+        ),
         unpaid_9_months=old,
         unpaid_9_months_invoices=old_count,
         unpaid_oldest_months=_whole_months(oldest, today) if oldest else 0,
@@ -209,14 +214,19 @@ async def flow(db: AsyncSession, tenant_id: int, start: date, end: date) -> Flow
 
 async def pending_approvals(db: AsyncSession, tenant_id: int, reader: int) -> dict[str, int]:
     """Fund requests the reader may decide (not their own, nor one they already approved as the
-    owner), and credit notes waiting for a decision; of the credit notes, how many the reader
-    raised (the person who raised one may not decide it)."""
+    owner; the owner's step only for an Owner, or on a request an Owner raised), and credit notes
+    waiting for a decision; of the credit notes, how many the reader raised (the person who raised
+    one may not decide it)."""
+    owners = org.owner_ids(tenant_id)
     funds = await db.scalar(
         select(func.count(FinanceFundRequest.id)).where(
             FinanceFundRequest.tenant_id == tenant_id,
             FinanceFundRequest.requested_by != reader,
             or_(
-                FinanceFundRequest.status == "pending",
+                and_(
+                    FinanceFundRequest.status == "pending",
+                    or_(literal(reader).in_(owners), FinanceFundRequest.requested_by.in_(owners)),
+                ),
                 and_(
                     FinanceFundRequest.status == "awaiting_finance",
                     FinanceFundRequest.owner_approved_by.is_distinct_from(reader),
@@ -254,6 +264,15 @@ class Books:
     paid_suppliers: int
 
 
+def _credit_before_gst() -> Any:
+    """A credit note's amount before GST: its share of its invoice's taxable value."""
+    return func.round(
+        FinanceCreditNote.amount_paise
+        * FinanceInvoice.taxable_paise.cast(Numeric)
+        / func.nullif(FinanceInvoice.total_paise, 0)
+    )
+
+
 async def books(db: AsyncSession, tenant_id: int, start: date, end: date) -> Books:
     """Sales, costs and money paid out between two days, both included."""
     taxable, credit_taxable, write_offs, bills, paid, topped = await _figures(
@@ -267,18 +286,7 @@ async def books(db: AsyncSession, tenant_id: int, start: date, end: date) -> Boo
         # taxable/total ratio, so a ₹10,000 CN on a ₹1,18,000 invoice (₹1,00,000 taxable)
         # deducts ₹8,474.58 from net sales, not the full ₹10,000.  Write-offs use the raw amount
         # (they are a cost, not a sales adjustment).
-        select(
-            func.coalesce(
-                func.sum(
-                    func.round(
-                        FinanceCreditNote.amount_paise
-                        * FinanceInvoice.taxable_paise.cast(Numeric)
-                        / func.nullif(FinanceInvoice.total_paise, 0)
-                    )
-                ),
-                0,
-            )
-        )
+        select(func.coalesce(func.sum(_credit_before_gst()), 0))
         .join(FinanceInvoice, FinanceInvoice.id == FinanceCreditNote.invoice_id)
         .where(
             FinanceCreditNote.tenant_id == tenant_id,
@@ -374,8 +382,8 @@ async def costs_by_vendor(
 
 @dataclass(frozen=True)
 class DayMoney:
-    """One day, in paise: sales before GST less credit notes, costs before GST plus write-offs,
-    and money collected from customers."""
+    """One day, in paise: sales before GST less credit notes, costs (supplier bills and expenses
+    before GST, plus write-offs), and money collected from customers."""
 
     net_sales: int = 0
     costs: int = 0
@@ -406,23 +414,53 @@ async def daily(db: AsyncSession, tenant_id: int, start: date, end: date) -> dic
         ).all(),
         "net_sales",
     )
-    for kind, key, sign in (("credit", "net_sales", -1), ("write-off", "costs", 1)):
-        add(
-            (
-                await db.execute(
-                    select(FinanceCreditNote.noted_on, func.sum(FinanceCreditNote.amount_paise))
-                    .where(
-                        FinanceCreditNote.tenant_id == tenant_id,
-                        FinanceCreditNote.status == "approved",
-                        FinanceCreditNote.kind == kind,
-                        FinanceCreditNote.noted_on.between(start, end),
-                    )
-                    .group_by(FinanceCreditNote.noted_on)
+    # As in books(): a credit note takes off its share before GST, a write-off is a cost in full.
+    add(
+        (
+            await db.execute(
+                select(FinanceCreditNote.noted_on, func.sum(_credit_before_gst()))
+                .join(FinanceInvoice, FinanceInvoice.id == FinanceCreditNote.invoice_id)
+                .where(
+                    FinanceCreditNote.tenant_id == tenant_id,
+                    FinanceCreditNote.status == "approved",
+                    FinanceCreditNote.kind == "credit",
+                    FinanceInvoice.opening.is_(False),
+                    FinanceCreditNote.noted_on.between(start, end),
                 )
-            ).all(),
-            key,
-            sign,
-        )
+                .group_by(FinanceCreditNote.noted_on)
+            )
+        ).all(),
+        "net_sales",
+        -1,
+    )
+    add(
+        (
+            await db.execute(
+                select(FinanceCreditNote.noted_on, func.sum(FinanceCreditNote.amount_paise))
+                .where(
+                    FinanceCreditNote.tenant_id == tenant_id,
+                    FinanceCreditNote.status == "approved",
+                    FinanceCreditNote.kind == "write-off",
+                    FinanceCreditNote.noted_on.between(start, end),
+                )
+                .group_by(FinanceCreditNote.noted_on)
+            )
+        ).all(),
+        "costs",
+    )
+    add(
+        (
+            await db.execute(
+                select(FinanceExpense.spent_on, func.sum(FinanceExpense.amount_paise))
+                .where(
+                    FinanceExpense.tenant_id == tenant_id,
+                    FinanceExpense.spent_on.between(start, end),
+                )
+                .group_by(FinanceExpense.spent_on)
+            )
+        ).all(),
+        "costs",
+    )
     add(
         (
             await db.execute(
@@ -460,7 +498,7 @@ async def daily(db: AsyncSession, tenant_id: int, start: date, end: date) -> dic
 class Gst:
     """GST in the books for a span of days, in paise: charged on invoices, taken off by approved
     credit notes (their share of the invoice's GST; write-offs give no GST back), and recorded on
-    supplier bills, split into input credit and credit blocked under Section 17(5)."""
+    supplier bills and expenses, split into input credit and credit blocked under Section 17(5)."""
 
     output: int
     credit_notes: int
@@ -534,21 +572,35 @@ async def _gst_by_month(
         )
     ).all():
         add(first, credit=paise)
-    month = _month_of(FinanceBill.bill_date)
+    # Bills and expenses in one read. An expense is entered before GST, with its rate: the GST on it
+    # is input credit, as on the company's own GST page.
+    bill_month, spent_month = _month_of(FinanceBill.bill_date), _month_of(FinanceExpense.spent_on)
     for first, taken, blocked, bare in (
         await db.execute(
-            select(
-                month,
-                func.sum(FinanceBill.gst_paise).filter(FinanceBill.itc_blocked.is_(False)),
-                func.sum(FinanceBill.gst_paise).filter(FinanceBill.itc_blocked.is_(True)),
-                func.count(FinanceBill.id).filter(FinanceBill.gst_paise == 0),
+            union_all(
+                select(
+                    bill_month,
+                    func.sum(FinanceBill.gst_paise).filter(FinanceBill.itc_blocked.is_(False)),
+                    func.sum(FinanceBill.gst_paise).filter(FinanceBill.itc_blocked.is_(True)),
+                    func.count(FinanceBill.id).filter(FinanceBill.gst_paise == 0),
+                )
+                .where(
+                    FinanceBill.tenant_id == tenant_id,
+                    FinanceBill.opening.is_(False),
+                    span(FinanceBill.bill_date),
+                )
+                .group_by(bill_month),
+                select(
+                    spent_month,
+                    func.round(
+                        func.sum(FinanceExpense.amount_paise * FinanceExpense.gst_rate) / 100.0
+                    ),
+                    literal(0),
+                    literal(0),
+                )
+                .where(FinanceExpense.tenant_id == tenant_id, span(FinanceExpense.spent_on))
+                .group_by(spent_month),
             )
-            .where(
-                FinanceBill.tenant_id == tenant_id,
-                FinanceBill.opening.is_(False),
-                span(FinanceBill.bill_date),
-            )
-            .group_by(month)
         )
     ).all():
         add(first, input=taken, blocked=blocked, bare=bare)

@@ -244,23 +244,6 @@ def findings(  # noqa: C901
                 ),
             )
         )
-    if not money:
-        out.append(
-            Finding(
-                id="no-books",
-                area="money",
-                severity="medium",
-                title="Money is not in Janus",
-                sees="Janus has no invoices, payments or bills for this company, or your role does not"
-                " include them.",
-                matters="Without the books, Janus cannot tell you who owes you, whether you make a"
-                " profit, or how long your cash lasts.",
-                action="Switch on Finance & Accounting and record this month's invoices and bills.",
-                href="/settings?tab=workspace&view=workspaces&workspace=business&activate=finance-accounting",
-                plan="Keep this month's invoices and bills in Janus.",
-                measure=Measure(label="books in Janus", now=0, target=1, better="higher"),
-            )
-        )
 
     # Compliance: nothing tracked, filings missed, registration gaps.
     if not company.complianceSetUp:
@@ -607,10 +590,20 @@ def findings(  # noqa: C901
     return sorted(out, key=lambda item: _ORDER[item.severity])
 
 
-def areas(found: list[Finding]) -> list[AreaStatus]:
-    """How each area stands: the worst finding in it, or on track."""
+def areas(found: list[Finding], money_shared: bool = True) -> list[AreaStatus]:
+    """How each area stands: the worst finding in it, or on track. Money a role may not see is
+    said to be hidden, never missing or on track."""
     out = []
     for area in AREA_NAMES:
+        if area == "money" and not money_shared:
+            out.append(
+                AreaStatus(
+                    area=area,
+                    status="amber",
+                    reason="Your role does not include money figures, so Janus cannot say.",
+                )
+            )
+            continue
         worst = next((item for item in found if item.area == area), None)
         status: Literal["red", "amber", "green"] = (
             "green" if worst is None else "red" if worst.severity == "high" else "amber"
@@ -625,4 +618,6 @@ def areas(found: list[Finding]) -> list[AreaStatus]:
 
 def advise(company: portfolio.CompanySummary, period: portfolio.Period | None = None) -> AdvisorOut:
     found = findings(company, period)
-    return AdvisorOut(company=company.name, areas=areas(found), findings=found)
+    return AdvisorOut(
+        company=company.name, areas=areas(found, company.money is not None), findings=found
+    )

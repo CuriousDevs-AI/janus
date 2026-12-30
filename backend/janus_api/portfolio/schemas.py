@@ -84,7 +84,7 @@ class MoneySummary(BaseModel):
     overdueInvoices: int
     ageing: Ageing
     payable: str
-    # Bills past their due date; payableDueThisWeek includes these.
+    # Bills past their due date; payableDueThisWeek leaves these out.
     payableLate: str = "0.00"
     payableDueThisWeek: str
     # Invoices still unpaid more than nine months after their date, and how many: for an exporter,
@@ -443,7 +443,7 @@ class Intercompany(BaseModel):
 
 class GstMonth(BaseModel):
     """GST for one month from the books, in rupees: GST charged on invoices, less the GST share of
-    approved credit notes, less input credit on supplier bills (where recorded and not blocked)
+    approved credit notes, less input credit on supplier bills and expenses (where not blocked)
     and credit carried in from earlier months."""
 
     month: str

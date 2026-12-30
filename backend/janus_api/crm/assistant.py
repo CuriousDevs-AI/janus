@@ -231,11 +231,20 @@ def _q(question: str) -> str:
     return " ".join(question.casefold().replace("’", "'").split())
 
 
+# Money the CRM does not hold: "how much" alone must not turn these into deals won.
+_NOT_CRM = re.compile(
+    r"\b(in (the|our|my) banks?|bank (balance|account)s?|cash (balance|in hand)|salar(y|ies)"
+    r"|payroll|gst|tds|expenses?|profits?)\b"
+)
+
+
 def scores(question: str) -> dict[Intent, int]:
     """Each intent whose own words are in the question, with its score."""
     q = _q(question)
     out: dict[Intent, int] = {}
     for rule in RULES:
+        if rule.intent == "numbers" and _NOT_CRM.search(q):
+            continue
         if rule.needs.search(q):
             out[rule.intent] = rule.weight + (1 if rule.boost and rule.boost.search(q) else 0)
     return out

@@ -11,8 +11,51 @@ import type { FunnelStep, PortfolioCompany, PortfolioKnowledgeItem, PortfolioPer
 /** matched: false when no rule fits; knowledge: true when the answer quotes what the owner told Janus. */
 export type Answer = { text: string; rows?: [string, string][]; matched?: false; knowledge?: true };
 
-/** Answers from the figures on the page only, naming the company and the number, and says when it cannot. */
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const MONTH = new RegExp(`\\b(${MONTHS.map((month) => month === "may" ? "may(?=\\s+\\d{4})" : `${month}|${month.slice(0, 3)}`).join("|")}|sept)\\b\\.?(?:\\s+(\\d{4}))?`);
+
+/** The month a question names, as "2026-12"; without a year, the latest one that has begun. */
+export function monthAsked(q: string, today = todayIst()): string | null {
+  const found = MONTH.exec(q);
+  if (!found) return null;
+  const month = MONTHS.findIndex((name) => name.startsWith(found[1].slice(0, 3))) + 1;
+  const [year, now] = today.split("-").map(Number);
+  return `${found[2] ?? (month > now ? year - 1 : year)}-${String(month).padStart(2, "0")}`;
+}
+
+/** The period a question names when the page is on another one, in the asker's words; null when they agree or none is named. */
+export function otherPeriod(q: string, period?: PortfolioPeriod): string | null {
+  if (!period) return null;
+  const month = monthAsked(q);
+  if (month) return period.key === "month" && period.start.startsWith(month) ? null : MONTH.exec(q)![0];
+  const named: [PortfolioPeriod["key"], RegExp][] = [
+    ["fy", /\b(this|current) (financial |fiscal )?year\b|\bfinancial year\b|\bfiscal year\b|\bfy\b|\byear to date\b|\b(is|iss) saal\b/],
+    ["quarter", /\b(this|current) quarter\b/],
+    ["month", /\b(this|current) month\b|\b(is|iss) mahine\b/],
+  ];
+  for (const [key, words] of named) {
+    const found = words.exec(q);
+    if (found) return key === period.key ? null : found[0];
+  }
+  return null;
+}
+
+/** Figures worked out for the period on the page; what is owed or waiting is as of today instead. */
+const BY_PERIOD = /\b(sales?|sold|revenue|turnover|income|profits?|margin|loss(es)?|losing|costs?|spen[dt]|collect\w*|received|customers?|clients?|leads?|won|conversion|win rate|perform\w*|bikri)\b/;
+
+/**
+ * Answers from the figures on the page only, naming the company and the number, and says when it cannot.
+ * A question about another period than the page's is told which period its figures are for.
+ */
 export function answerLive(question: string, list: PortfolioCompany[], period?: PortfolioPeriod): Answer {
+  const answer = answerFrom(question, list, period);
+  const q = question.toLowerCase();
+  const other = otherPeriod(q, period);
+  if (!other || answer.matched === false || !BY_PERIOD.test(q) || /forecast sales|"[^"]+"\. Switch the period/.test(answer.text)) return answer;
+  return { ...answer, text: `These figures are for ${period!.label}, not "${other}": switch the period above to see that. ${answer.text}` };
+}
+
+function answerFrom(question: string, list: PortfolioCompany[], period?: PortfolioPeriod): Answer {
   const q = question.toLowerCase();
   // A company by its full name, or by its first word when no other company shares it ("Neema" alone
   // cannot tell Neema Textiles from Neema Retail).
@@ -32,7 +75,7 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
   const asks = q.split(/,?\s+and\s+(?=(?:how|what|which|who|when|where|why|is|are|do|does|did)\b)/);
   if (asks.length > 1) {
     // Two asks the same rule answers ("what do they owe and what is overdue") read as one answer.
-    const answers = asks.map((ask) => answerLive(ask, scope, period)).filter((answer, index, all) => all.findIndex((other) => other.text === answer.text) === index);
+    const answers = asks.map((ask) => answerFrom(ask, scope, period)).filter((answer, index, all) => all.findIndex((other) => other.text === answer.text) === index);
     if (answers.every((answer) => answer.matched !== false)) return { text: answers.map((answer) => answer.text).join(" "), rows: answers.flatMap((answer) => answer.rows ?? []) };
   }
   const top = <T,>(pick: (item: PortfolioCompany) => T | null | undefined, value: (item: PortfolioCompany) => number) => [...scope].filter((item) => pick(item) !== null && pick(item) !== undefined).sort((a, b) => value(b) - value(a))[0];
@@ -58,7 +101,8 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
   // Advice comes from the Advisor, which reads one company at a time.
   if (isAdviceQuestion(q)) return { text: `I advise on one company at a time. Open ${named ? named.name : "a company"} in Business Management and choose AI Assistant, Advisor: it lists what to fix first, why, and a plan I check against your figures.` };
   // Janus does not forecast: say so before anything else can match "sales" or "pipeline".
-  if (/forecast|predict|next (month|quarter|year)|will (we|it|sales|revenue)|going to (sell|make|earn)/.test(q)) {
+  const month = monthAsked(q);
+  if (/forecast|predict|next (month|quarter|year)|will (we|it|sales|revenue)|\bwill\b.*\b(sales|revenue|turnover|profit|income)\b|going to (sell|make|earn)/.test(q) || (month !== null && month > todayIst().slice(0, 7) && /sales|revenue|turnover|profit|income/.test(q))) {
     // Deal value hidden for this person's CRM role: those deals are counted, not valued.
     const valued = scope.filter((item) => !item.dealValueHidden);
     const open = valued.reduce((sum, item) => sum + Number(item.crm.pipelineValue), 0);
@@ -129,8 +173,8 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
     const waiting = scope.reduce((sum, item) => sum + (item.people?.pendingClaims ?? 0), 0);
     return { text: waiting ? `${waiting} expense claim${waiting === 1 ? " waits" : "s wait"} for a decision.` : "No expense claim is waiting.", rows };
   }
-  if (/\b(suppliers?|vendors?|bills?|payables?|creditors?)\b/.test(q) && !/customer/.test(q)) {
-    const rows = scope.filter((item) => item.money).map((item): [string, string] => [item.name, `${inr(Number(item.money!.payable))} owed to suppliers · ${inr(Number(item.money!.payableLate))} past due · ${inr(Number(item.money!.payableDueThisWeek))} due this week`]);
+  if (/\b(suppliers?|vendors?|bills?|payables?|creditors?)\b/.test(q) && !/customer|\b(gst|tds)\b/.test(q)) {
+    const rows = scope.filter((item) => item.money).map((item): [string, string] => [item.name, `${inr(Number(item.money!.payable))} owed to suppliers · ${inr(Number(item.money!.payableLate))} past due · ${inr(Number(item.money!.payableDueThisWeek))} more due within 7 days`]);
     if (!rows.length) return { text: "Money is not shared with your role." };
     const late = scope.reduce((sum, item) => sum + Number(item.money?.payableLate ?? 0), 0);
     return { text: `You owe suppliers ${inr(scope.reduce((sum, item) => sum + Number(item.money?.payable ?? 0), 0))}${late > 0 ? `, and ${inr(late)} of it is past its due date` : ""}.`, rows };
@@ -143,7 +187,22 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
   if (/\bgst\b/.test(q) && /\b(pay|payable|liabilit\w*|how much|owe)\b/.test(q) && !/\b(due|file|filing|return)\b/.test(q)) {
     const known = scope.filter((item) => item.gst);
     if (!known.length) return { text: "GST from the books is not set up, or not shared with your role. Add the GSTIN and choose monthly or quarterly returns in Compliance." };
-    return { text: `GST to pay for ${known[0].gst!.thisMonth.label} so far: ${inr(known.reduce((sum, item) => sum + Number(item.gst!.thisMonth.payable), 0))}. A figure below zero is credit carried forward.`, rows: known.map((item): [string, string] => [item.name, `${inr(Number(item.gst!.thisMonth.output))} on sales · ${inr(Number(item.gst!.thisMonth.input))} input credit · ${inr(Number(item.gst!.thisMonth.payable))} to pay`]) };
+    const { thisMonth, lastMonth } = known[0].gst!;
+    const which = month === null || month === thisMonth.month.slice(0, 7) ? /\blast month\b|pichh?le mahine/.test(q) ? "lastMonth" : "thisMonth" : month === lastMonth.month.slice(0, 7) ? "lastMonth" : null;
+    if (!which) return { matched: false, text: `I have GST for ${lastMonth.label} and ${thisMonth.label} only. Open Finance, GST Returns, for another month.` };
+    // Each company files its own GST: one's credit never pays another's, so only those with tax to pay are added.
+    const due = known.map((item) => ({ item, gst: item.gst![which] }));
+    const paying = due.filter(({ gst }) => Number(gst.payable) > 0);
+    const when = `${due[0].gst.label}${which === "thisMonth" ? " so far" : ""}`;
+    return {
+      text: paying.length
+        ? `GST to pay for ${when}: ${paying.map(({ item, gst }) => `${item.name} ${inr(Number(gst.payable))}`).join(", ")}${paying.length > 1 ? `, ${inr(paying.reduce((sum, { gst }) => sum + Number(gst.payable), 0))} in all` : ""}.${paying.length < due.length ? ` ${due.length - paying.length === 1 ? "The other company has" : "The others have"} nothing to pay; credit in one company cannot pay another's GST.` : ""}`
+        : `No GST to pay for ${when}${due.length > 1 ? " in any company" : ""}: input credit covers it.`,
+      rows: due.map(({ item, gst }): [string, string] => {
+        const less = [[gst.input, "input credit"], [gst.carriedIn, "credit carried in"], [gst.creditNotes, "on credit notes"]].filter(([value]) => Number(value) > 0).map(([value, label]) => ` · less ${inr(Number(value))} ${label}`).join("");
+        return [item.name, `${inr(Number(gst.output))} on sales${less} · ${Number(gst.payable) > 0 ? `${inr(Number(gst.payable))} to pay` : `${inr(-Number(gst.payable))} credit left`}`];
+      }),
+    };
   }
   const customer = list.flatMap((item) => item.customers.map((entry) => ({ company: item, ...entry }))).find((entry) => q.includes(entry.name.toLowerCase()));
   // One of the group's own companies can be another's customer. Its name then means the company
@@ -312,6 +371,9 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
     return { text: rows.length ? "These are waiting for a decision." : "No approvals are waiting.", rows };
   }
   if (/payroll|salary|salaries/.test(q)) {
+    // One person's pay is never answered here, nor swapped for the company's whole payroll.
+    const whose = (/\b([a-z]+)['’]s?\s+(?:monthly\s+|current\s+)?(?:salary|pay|ctc)\b/.exec(q) ?? /\b(?:salary|pay|ctc)\s+(?:of|for)\s+([a-z]+)\b/.exec(q))?.[1];
+    if (whose && !/^(company|business|group|everyone|everybody|team|staff|month|year|quarter|the|all|this|last|each|every|our|my|today|january|february|march|april|may|june|july|august|september|october|november|december)$/.test(whose) && !list.some((item) => item.name.toLowerCase().split(/\s+/).includes(whose))) return { matched: false, text: "I can't show one person's pay here. If your role includes salaries, open HR & People, Payroll." };
     const best = top((item) => item.people?.monthlyPayroll, (item) => Number(item.people?.monthlyPayroll ?? 0));
     if (!best) return { text: "Payroll is not shared with your role." };
     // Salaries are recorded a month at a time; a longer span is worked out and said to be an estimate.
@@ -398,7 +460,17 @@ export function answerLive(question: string, list: PortfolioCompany[], period?: 
     const pick = /worst|lowest|weakest/.test(q) ? ranked[ranked.length - 1] : ranked[0];
     return { text: named ? `${named.name} wins ${winRateText(named)} of the deals it has closed, all time.` : pick ? `${pick.name} has the ${/worst|lowest|weakest/.test(q) ? "lowest" : "best"} win rate, ${winRate(pick)}% of ${pick.crm.wonDeals + pick.crm.lostDeals} closed deals, all time.` : `No company has ${RATE_MINIMUM} closed deals yet, so no win rate is ranked.`, rows: scope.map((item) => [item.name, `${winRateText(item)} · ${item.crm.wonDeals} won, ${item.crm.lostDeals} lost`]) };
   }
-  // The pipeline and sales in all, only for a question about them: an ask the figures cannot meet
+  // Sales in all are the books' invoices before GST, never the pipeline.
+  if (/\b(sales|revenue|turnover|bikri)\b/.test(q) && !/pipeline|\bdeals?\b|\bleads?\b|customer/.test(q) && !NARROWER.test(q)) {
+    const known = scope.filter((item) => item.books);
+    if (!known.length) return { text: "Sales come from the books, and money is not shared with your role." };
+    const between = known.reduce((sum, item) => sum + Number(item.books!.current.netSales) - outsideSales(item, "current"), 0);
+    return {
+      text: `${unsupported}Sales in ${period?.label ?? "this period"}: ${inr(known.reduce((sum, item) => sum + outsideSales(item, "current"), 0))}, invoices before GST less credit notes${between > 0 ? `, leaving out ${inr(between)} sold between your companies` : ""}. In the same days before: ${inr(known.reduce((sum, item) => sum + outsideSales(item, "previous"), 0))}.`,
+      rows: known.map((item): [string, string] => [item.name, `${inr(Number(item.books!.current.netSales))} (${inr(Number(item.books!.previous.netSales))} in the same days before)`]),
+    };
+  }
+  // The pipeline in all, only for a question about them: an ask the figures cannot meet
   // ("leads by city", "deals closing next week") is said plainly below, not given this line.
   if (/lead|pipeline|deal|won|sales|revenue|best|bika|bikri/.test(q) && !/customer/.test(q) && !NARROWER.test(q)) {
     const best = top((item) => item.dealValueHidden ? null : item.crm, (item) => Number(item.crm.pipelineValue));
