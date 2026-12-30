@@ -123,7 +123,7 @@ async def test_each_store_is_read_only_by_the_roles_whose_work_uses_it(
     )
     expected = {
         # store: (owner, manager, agent)
-        "janus.finance.v1": (200, 200, 403),
+        "janus.finance.v1": (200, 403, 403),
         "janus.vendors.v1": (200, 200, 403),
         "janus.operations.v1": (200, 200, 403),
         "janus.projects.v1": (200, 200, 403),

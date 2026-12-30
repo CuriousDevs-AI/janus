@@ -24,6 +24,7 @@ interface ServerFundRequest {
   rejected_by: string | null;
   rejected_reason: string | null;
   raised_on: string;
+  raised_by_owner?: boolean;
 }
 
 const toFundRequest = (row: ServerFundRequest): FundRequest => ({
@@ -39,6 +40,7 @@ const toFundRequest = (row: ServerFundRequest): FundRequest => ({
   financeApprovedBy: row.finance_approved_by ?? undefined,
   rejectedBy: row.rejected_by ?? undefined,
   rejectedReason: row.rejected_reason ?? undefined,
+  raisedByOwner: row.raised_by_owner,
 });
 
 function keep(row: ServerFundRequest) {

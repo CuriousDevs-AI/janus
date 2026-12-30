@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select, text
+from sqlalchemy import Select, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.calendar import today_in
@@ -127,6 +127,25 @@ async def active_role(db: AsyncSession, tenant_id: int, user_id: int) -> str | N
         )
     )
     return name
+
+
+def owner_ids(tenant_id: int) -> Select[tuple[int]]:
+    """The company's active Owners, for use inside another module's query."""
+    return (
+        select(Membership.user_id)
+        .join(Role, Role.id == Membership.role_id)
+        .where(
+            Membership.tenant_id == tenant_id,
+            Membership.status == "active",
+            Role.tenant_id.is_(None),
+            Role.name == "owner",
+        )
+    )
+
+
+async def owners(db: AsyncSession, tenant_id: int) -> set[int]:
+    """The company's active Owners."""
+    return set((await db.scalars(owner_ids(tenant_id))).all())
 
 
 async def members_in_roles(

@@ -2,9 +2,12 @@
 
 A request up to ₹50,000 is approved by its owner, which allocates the money at once. A larger one is
 approved by its owner and then by finance. The person who asked cannot approve it, and the finance
-approver must be a different person from the owner's approver. Every step needs billing:manage.
+approver must be a different person from the owner's approver. Every step needs billing:manage, and
+the owner's step an Owner; on a request an Owner raised, another finance person takes that step, as
+nobody approves their own.
 """
 
+from collections.abc import Set as AbstractSet
 from datetime import date
 from typing import Annotated
 
@@ -19,7 +22,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.numbering import one_at_a_time
 from janus_api.finance.models import FinanceBudgetLine, FinanceFundRequest
 from janus_api.finance.router import MovementRequest, _move
-from janus_api.org.overview import company_today
+from janus_api.org.overview import company_today, owners
 
 router = APIRouter(prefix="/v1/finance", tags=["Finance"])
 Billing = Annotated[Actor, Depends(require("billing:manage"))]
@@ -53,9 +56,11 @@ class FundRequestOut(BaseModel):
     rejected_by: str | None
     rejected_reason: str | None
     raised_on: date
+    # An Owner raised it, so another finance person gives the owner's approval.
+    raised_by_owner: bool = False
 
 
-def _out(row: FinanceFundRequest) -> FundRequestOut:
+def _out(row: FinanceFundRequest, owned_by: AbstractSet[int] = frozenset()) -> FundRequestOut:
     return FundRequestOut(
         id=row.req_key,
         number=row.number,
@@ -69,6 +74,7 @@ def _out(row: FinanceFundRequest) -> FundRequestOut:
         rejected_by=row.rejected_by_name,
         rejected_reason=row.rejected_reason,
         raised_on=row.raised_on,
+        raised_by_owner=row.requested_by in owned_by,
     )
 
 
@@ -112,7 +118,8 @@ async def list_fund_requests(actor: Billing, db: Db) -> list[FundRequestOut]:
             .order_by(FinanceFundRequest.id.desc())
         )
     ).all()
-    return [_out(row) for row in rows]
+    owned_by = await owners(db, actor.session.tenant_id)
+    return [_out(row, owned_by) for row in rows]
 
 
 @router.post("/fund-requests", response_model=FundRequestOut, status_code=201)
@@ -187,6 +194,8 @@ async def owner_approve(key: str, actor: Billing, db: Db, request: Request) -> F
         raise ApiError("not_pending", "This request is not waiting for the owner.", 409)
     if row.requested_by == actor.user.id:
         raise ApiError("self_approval", "You cannot approve your own request.", 403)
+    if not {actor.user.id, row.requested_by} & await owners(db, tenant_id):
+        raise ApiError("owner_only", "Only an Owner can give this approval.", 403)
     row.owner_approved_by = actor.user.id
     row.owner_approved_by_name = actor.user.name
     if row.amount_paise > OWNER_LIMIT_PAISE:

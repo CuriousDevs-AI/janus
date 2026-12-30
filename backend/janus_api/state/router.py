@@ -49,11 +49,12 @@ STORE_PERMISSIONS: dict[str, str | tuple[str, ...]] = {
     "janus.crm-records.v1": "leads:read_team",
     "janus.pipeline.v1": "settings:manage",
 }
-# Who may read each store: its owners, and the workspaces whose screens read it (budget lines for
-# projects and stock, invoices for support). An empty tuple means every member, for stores that
+# Who may read each store: its owners, and the workspaces whose screens read it. The finance store
+# holds invoices, bills and expenses, so only Finance reads it: other screens load the budget lines
+# from /v1/finance/budget-lines. An empty tuple means every member, for stores that
 # hold no workspace's records (company locations, documents attached to records).
 READ_PERMISSIONS: dict[str, tuple[str, ...]] = {
-    "janus.finance.v1": ("billing:manage", "projects:manage", "stock:adjust", "leads:read_team"),
+    "janus.finance.v1": ("billing:manage",),
     "janus.period-lock.v1": ("billing:manage", "projects:manage", "stock:adjust"),
     "janus.vendors.v1": ("billing:manage", "stock:adjust"),
     "janus.operations.v1": ("stock:adjust", "billing:manage"),

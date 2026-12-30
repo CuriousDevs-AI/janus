@@ -82,6 +82,49 @@ async def test_a_small_request_is_allocated_once_the_owner_approves(
     assert allocations == 1
 
 
+async def test_only_an_owner_gives_the_owners_approval(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner, _, _ = await _setup(client, mailbox)
+    raiser, checker = [
+        await accept_new(
+            client, await invite(client, mailbox, owner, address, role="finance_manager")
+        )
+        for address in ("raiser@example.com", "checker@example.com")
+    ]
+    url = "/v1/finance/fund-requests"
+
+    async def waiting(headers: dict[str, str]) -> int:
+        found = await client.get("/v1/portfolio/summary", headers=headers)
+        assert found.status_code == 200, found.text
+        [company] = found.json()["companies"]
+        return sum(item["count"] for item in company["approvals"] if item["kind"] == "funds")
+
+    raised = await client.post(url, headers={**raiser, **_key("fr-1")}, json=SMALL)
+    assert raised.status_code == 201, raised.text
+    refused = await client.post(f"{url}/fund-small/owner-approve", headers=checker)
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "owner_only"
+    assert await _allocated(client, owner) == LINE["allocated_paise"]
+    # Nobody is asked to decide what they would be refused.
+    assert (await waiting(checker), await waiting(owner.headers)) == (0, 1)
+    done = await client.post(f"{url}/fund-small/owner-approve", headers=owner.headers)
+    assert done.status_code == 200, done.text
+
+    # An Owner cannot approve their own request, so another finance person may give that step.
+    mine = {**SMALL, "key": "fund-owner"}
+    assert (
+        await client.post(url, headers={**owner.headers, **_key("fr-2")}, json=mine)
+    ).status_code == 201
+    listed = (await client.get(url, headers=checker)).json()
+    assert {row["id"]: row["raised_by_owner"] for row in listed} == {
+        "fund-owner": True,
+        "fund-small": False,
+    }
+    assert await waiting(checker) == 1
+    given = await client.post(f"{url}/fund-owner/owner-approve", headers=checker)
+    assert given.status_code == 200 and given.json()["status"] == "approved", given.text
+
+
 async def test_a_large_request_needs_the_owner_then_a_different_finance_approver(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

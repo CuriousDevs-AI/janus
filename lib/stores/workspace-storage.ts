@@ -99,7 +99,7 @@ const synced = (name: string) => SYNCED_STORES.has(name);
  * they may not change is never sent, so neither ends in a refused request.
  */
 const READ: Record<string, string[]> = {
-  "janus.finance.v1": ["billing:manage", "projects:manage", "stock:adjust", "leads:read_team"],
+  "janus.finance.v1": ["billing:manage"],
   "janus.period-lock.v1": ["billing:manage", "projects:manage", "stock:adjust"],
   "janus.vendors.v1": ["billing:manage", "stock:adjust"],
   "janus.operations.v1": ["stock:adjust", "billing:manage"],
