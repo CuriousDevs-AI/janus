@@ -292,3 +292,33 @@ async def test_agents_and_other_companies_cannot_dispatch(
         f"/v1/operations/dispatches/{booked['id']}/checkpoints/picked", headers=other.headers
     )
     assert moved.status_code == 404
+
+
+async def test_returns_of_a_dispatch_never_add_up_to_more_than_was_sent(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await _setup(client, mailbox)
+    booked = await _book(client, owner, "dsp-4")
+
+    async def give_back(key: str, qty: float) -> httpx.Response:
+        return await client.post(
+            "/v1/operations/returns",
+            headers={**owner.headers, **_key(key)},
+            json={
+                "dispatch_id": int(booked["id"]),
+                "item_key": "itm-1",
+                "qty": qty,
+                "reason": "Not needed",
+            },
+        )
+
+    assert (await give_back("b-1", 15)).status_code == 201
+    assert (await give_back("b-1", 15)).status_code == 200  # the same press again
+    assert (await give_back("b-2", 10)).status_code == 201
+    over = await give_back("b-3", 16)
+    assert over.status_code == 422 and over.json()["error"]["code"] == "over_return"
+    assert "At most 15 " in over.json()["error"]["message"]
+    assert (await give_back("b-4", 15)).status_code == 201
+    none_left = await give_back("b-5", 1)
+    assert none_left.status_code == 422
+    assert "already been returned" in none_left.json()["error"]["message"]

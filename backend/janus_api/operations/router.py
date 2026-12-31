@@ -1245,15 +1245,38 @@ async def authorise_return(
         return await _return_out(db, existing)
     dispatch = await _dispatch(db, tenant_id, data.dispatch_id)
     item = await _item(db, tenant_id, data.item_key)
-    line = await db.scalar(
-        select(OpsDispatchLine).where(
-            OpsDispatchLine.dispatch_id == dispatch.id, OpsDispatchLine.item_id == item.id
+    lines = (
+        await db.scalars(
+            select(OpsDispatchLine)
+            .where(OpsDispatchLine.dispatch_id == dispatch.id, OpsDispatchLine.item_id == item.id)
+            .order_by(OpsDispatchLine.position)
+        )
+    ).all()
+    if not lines:
+        raise ApiError("not_on_dispatch", "That item was not on this dispatch.", 422)
+    left: dict[str | None, Decimal] = {}
+    for line in lines:
+        left[line.batch_no] = left.get(line.batch_no, Decimal(0)) + line.qty
+    # Every earlier return counts, inspected or not, good or damaged: goods come back once.
+    earlier = await db.scalars(
+        select(OpsReturn).where(
+            OpsReturn.tenant_id == tenant_id,
+            OpsReturn.dispatch_id == dispatch.id,
+            OpsReturn.item_id == item.id,
         )
     )
-    if line is None:
-        raise ApiError("not_on_dispatch", "That item was not on this dispatch.", 422)
-    if data.qty > line.qty:
-        raise ApiError("over_return", f"Return between 1 and {line.qty}.", 422)
+    for back in earlier.all():
+        left[back.batch_no] = left.get(back.batch_no, Decimal(0)) - back.qty
+    batch_no = next((batch for batch, qty in left.items() if qty >= data.qty), None)
+    most = max(left.values())
+    if data.qty > most:
+        raise ApiError(
+            "over_return",
+            f"At most {most.normalize():f} can still be returned from this dispatch."
+            if most > 0
+            else "Everything sent of this item has already been returned.",
+            422,
+        )
     count = await db.scalar(
         select(func.count()).select_from(OpsReturn).where(OpsReturn.tenant_id == tenant_id)
     )
@@ -1263,7 +1286,7 @@ async def authorise_return(
         number=f"RMA-{today.year}-{101 + (count or 0):04d}",
         dispatch_id=dispatch.id,
         item_id=item.id,
-        batch_no=line.batch_no,
+        batch_no=batch_no,
         qty=data.qty,
         reason=data.reason.strip(),
         status="authorised",
