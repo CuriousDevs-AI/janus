@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { FilterChips, StatTile as Kpi, workspaceHref } from "@/components/shared/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SavingButton } from "@/components/ui/saving-button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -121,7 +122,7 @@ function TransfersView({ me }: { me: string }) {
             <select aria-label="To location" className={selectClass} value={toId} onChange={(e) => setToId(e.target.value)}><option value="">To…</option>{locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
             <Input aria-label="Transporter" placeholder="Transporter" value={transporter} onChange={(e) => setTransporter(e.target.value)} />
             <Input aria-label="LR number" placeholder="LR / docket number" value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} />
-            <Button disabled={!itemId || (selected?.trackBatch && !batchNo) || !(Number(qty) > 0) || !fromId || !toId || transporter.trim().length < 2} onClick={send}>Send transfer</Button>
+            <SavingButton disabled={!itemId || (selected?.trackBatch && !batchNo) || !(Number(qty) > 0) || !fromId || !toId || transporter.trim().length < 2} onClick={send}>Send transfer</SavingButton>
           </div>
         </CardContent>
       </Card>
@@ -298,7 +299,7 @@ function PhysicalCountView({ me }: { me: string }) {
                   })}
                 </tbody>
               </table>
-              <Button className="w-fit" onClick={submit}>Record count</Button>
+              <SavingButton className="w-fit" onClick={submit}>Record count</SavingButton>
             </>
           ) : null}
         </CardContent>
@@ -368,7 +369,7 @@ function RequisitionsView({ me }: { me: string }) {
             <select aria-label="Requisition location" className={selectClass} value={locationId} onChange={(e) => setLocationId(e.target.value)}><option value="">Deliver to…</option>{locations.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
             <select aria-label="Budget line" className={selectClass} value={budgetLineId} onChange={(e) => setBudgetLineId(e.target.value)}><option value="">Budget line…</option>{budgetLines.map((l) => <option key={l.id} value={l.id}>{l.name} · {formatMoney((l.allocated - l.drawn))} left</option>)}</select>
             <Input aria-label="Reason" placeholder="Why it is needed" value={reason} onChange={(e) => setReason(e.target.value)} />
-            <Button disabled={!itemId || !(Number(qty) > 0) || !locationId || !budgetLineId || reason.trim().length < 5} onClick={raise}>Raise requisition</Button>
+            <SavingButton disabled={!itemId || !(Number(qty) > 0) || !locationId || !budgetLineId || reason.trim().length < 5} onClick={raise}>Raise requisition</SavingButton>
           </div>
         </CardContent>
       </Card>
@@ -397,7 +398,7 @@ function RequisitionsView({ me }: { me: string }) {
                   {r.status === "approved" ? (
                     <>
                       <select aria-label={`Vendor for ${r.number}`} className={selectClass} value={vendorFor[r.id] ?? vendors[0]?.name ?? ""} onChange={(e) => setVendorFor((current) => ({ ...current, [r.id]: e.target.value }))}>{vendors.map((v) => <option key={v.id} value={v.name}>{v.name}</option>)}</select>
-                      <Button size="sm" onClick={() => order(r.id)}>Raise purchase order</Button>
+                      <SavingButton size="sm" onClick={() => order(r.id)}>Raise purchase order</SavingButton>
                     </>
                   ) : null}
                 </span>
@@ -466,7 +467,7 @@ function PurchaseOrdersView({ me }: { me: string }) {
           ))}
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="secondary" onClick={() => setLines((current) => [...current, { itemId: "", qty: "", rate: "" }])}>Add item line</Button>
-            <Button disabled={!ready} onClick={create}>Raise order</Button>
+            <SavingButton disabled={!ready} onClick={create}>Raise order</SavingButton>
           </div>
         </CardContent>
       </Card>
@@ -502,7 +503,7 @@ function PurchaseOrdersView({ me }: { me: string }) {
                   );
                 })}
                 {order.lines.some((line) => line.qty > line.received) ? (
-                  <div className="pl-4"><Button size="sm" variant="secondary" onClick={() => receive(order.id, order)}>Receive goods</Button></div>
+                  <div className="pl-4"><SavingButton size="sm" variant="secondary" onClick={() => receive(order.id, order)}>Receive goods</SavingButton></div>
                 ) : null}
               </div>
             );
@@ -868,7 +869,7 @@ function InventoryView({ me }: { me: string }) {
             {item?.trackBatch ? <><div className="flex flex-col gap-1.5"><Label htmlFor="inv-batch">Batch</Label><Input id="inv-batch" value={batchNo} onChange={(e) => setBatchNo(e.target.value)} list="batch-list" /><datalist id="batch-list">{batches.filter((b) => b.itemId === itemId).map((b) => <option key={b.id} value={b.batchNo} />)}</datalist></div>{mode === "receive" ? <div className="flex flex-col gap-1.5"><Label htmlFor="inv-exp">Expiry (new batch)</Label><Input id="inv-exp" type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} /></div> : null}</> : null}
             <div className="flex flex-col gap-1.5 sm:col-span-3"><Label htmlFor="inv-reason">Reason</Label><Input id="inv-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={mode === "receive" ? "e.g. Supplier invoice 4471" : "e.g. Count difference after cycle count"} /></div>
           </div>
-          <Button className="w-fit" disabled={!itemId || !qty || reason.trim().length < 3} onClick={save}>{mode === "receive" ? "Receive stock" : "Record adjustment"}</Button>
+          <SavingButton className="w-fit" disabled={!itemId || !qty || reason.trim().length < 3} onClick={save}>{mode === "receive" ? "Receive stock" : "Record adjustment"}</SavingButton>
           <p className="text-xs text-muted-foreground">Adjustments above {formatMoney(useWorkflowRulesStore((state) => state.adjustmentApprovalValue))} need approval by someone other than the person who requested them.</p>
         </CardContent>
       </Card>
@@ -950,7 +951,7 @@ function OrdersView({ me }: { me: string }) {
               </div>
             );
           })}
-          <div className="flex gap-2"><Button variant="secondary" size="sm" onClick={() => setLines((cur) => [...cur, { itemId: "", batchNo: "", qty: "" }])}>Add item</Button><Button size="sm" onClick={create}>Create dispatch</Button></div>
+          <div className="flex gap-2"><Button variant="secondary" size="sm" onClick={() => setLines((cur) => [...cur, { itemId: "", batchNo: "", qty: "" }])}>Add item</Button><SavingButton size="sm" onClick={create}>Create dispatch</SavingButton></div>
         </CardContent>
       </Card>
 
@@ -1021,7 +1022,7 @@ function OrdersView({ me }: { me: string }) {
               <Input aria-label="Quantity returned" type="number" min={1} value={returnQty} onChange={(e) => setReturnQty(e.target.value)} placeholder="Quantity returned" />
               <Input aria-label="Reason" value={returnReason} onChange={(e) => setReturnReason(e.target.value)} placeholder="Reason" />
             </div>
-            <DialogFooter><Button variant="secondary" onClick={() => setReturnFor(null)}>Cancel</Button><Button disabled={!returnItem || !returnQty || returnReason.trim().length < 3} onClick={() => { void authoriseReturn({ dispatchId: returnFor.id, itemId: returnItem, qty: Number(returnQty), reason: returnReason }, me).then((p) => { if (p) return toast.error(p); toast.success("Return authorised; it goes back to stock after inspection"); setReturnFor(null); setReturnQty(""); setReturnReason(""); }); }}>Record return</Button></DialogFooter>
+            <DialogFooter><Button variant="secondary" onClick={() => setReturnFor(null)}>Cancel</Button><SavingButton disabled={!returnItem || !returnQty || returnReason.trim().length < 3} onClick={() => authoriseReturn({ dispatchId: returnFor.id, itemId: returnItem, qty: Number(returnQty), reason: returnReason }, me).then((p) => { if (p) return toast.error(p); toast.success("Return authorised; it goes back to stock after inspection"); setReturnFor(null); setReturnQty(""); setReturnReason(""); })}>Record return</SavingButton></DialogFooter>
           </DialogContent>
         </Dialog>
       ) : null}

@@ -1,6 +1,7 @@
 "use client";
 
 import { api, message } from "@/lib/api/client";
+import { saveOnce } from "@/lib/api/save-once";
 import { toPaise } from "@/lib/finance/finance-records";
 import { trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { type Bill, type Payment, useFinanceStore } from "@/lib/stores/finance-store";
@@ -82,26 +83,23 @@ export async function addBill(
   const locked = periodLockProblem(input.date);
   if (locked) return locked;
   try {
-    const row = await api<ServerBill>("/finance/bills", {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        vendor: input.vendor,
-        vendor_bill_no: input.vendorBillNo,
-        bill_date: input.date,
-        due_date: input.dueDate,
-        amount_paise: toPaise(input.amount),
-        gst_paise: input.gst ? toPaise(input.gst) : 0,
-        itc_blocked: Boolean(input.gst && input.itcBlocked),
-        tds_paise: input.tds ? toPaise(input.tds) : 0,
-        tds_section: input.tds ? input.tdsSection ?? null : null,
-        po_key: input.poId ?? null,
-      }),
+    await saveOnce<ServerBill>("/finance/bills", {
+      vendor: input.vendor,
+      vendor_bill_no: input.vendorBillNo,
+      bill_date: input.date,
+      due_date: input.dueDate,
+      amount_paise: toPaise(input.amount),
+      gst_paise: input.gst ? toPaise(input.gst) : 0,
+      itc_blocked: Boolean(input.gst && input.itcBlocked),
+      tds_paise: input.tds ? toPaise(input.tds) : 0,
+      tds_section: input.tds ? input.tdsSection ?? null : null,
+      po_key: input.poId ?? null,
+    }, (row) => {
+      keep(row);
+      useFinanceStore.setState((state) => ({
+        trail: withTrail(state.trail, trailEntry("finance", TODAY, by, `Recorded bill ${row.number} from ${row.vendor} · ${formatMoney(input.amount)}`)),
+      }));
     });
-    keep(row);
-    useFinanceStore.setState((state) => ({
-      trail: withTrail(state.trail, trailEntry("finance", TODAY, by, `Recorded bill ${row.number} from ${row.vendor} · ${formatMoney(input.amount)}`)),
-    }));
     return null;
   } catch (error: unknown) {
     return message(error);
@@ -122,20 +120,17 @@ export async function recordBillPayment(billId: string, payment: Omit<Payment, "
   const locked = periodLockProblem(payment.date);
   if (locked) return locked;
   try {
-    const row = await api<ServerBill>(`/finance/bills/${encodeURIComponent(billId)}/payments`, {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        amount_paise: toPaise(payment.amount),
-        method: payment.method,
-        reference: payment.reference,
-        paid_on: payment.date,
-      }),
+    await saveOnce<ServerBill>(`/finance/bills/${encodeURIComponent(billId)}/payments`, {
+      amount_paise: toPaise(payment.amount),
+      method: payment.method,
+      reference: payment.reference,
+      paid_on: payment.date,
+    }, (row) => {
+      keep(row);
+      useFinanceStore.setState((state) => ({
+        trail: withTrail(state.trail, trailEntry("finance", payment.date, by, `Paid ${formatMoney(payment.amount)} on ${row.number} to ${row.vendor} (${payment.method})`)),
+      }));
     });
-    keep(row);
-    useFinanceStore.setState((state) => ({
-      trail: withTrail(state.trail, trailEntry("finance", payment.date, by, `Paid ${formatMoney(payment.amount)} on ${row.number} to ${row.vendor} (${payment.method})`)),
-    }));
     return null;
   } catch (error: unknown) {
     return message(error);

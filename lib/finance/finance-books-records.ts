@@ -1,6 +1,7 @@
 "use client";
 
 import { api, message } from "@/lib/api/client";
+import { joinSave } from "@/lib/api/save-once";
 import { type BankEntry, type BankLine, type BudgetPlan, type Expense, type PettyCashTopUp, useFinanceStore } from "@/lib/stores/finance-store";
 
 /**
@@ -37,13 +38,16 @@ export async function syncBooks(): Promise<void> {
   apply(await api<Books>("/finance/books"));
 }
 
-/** Saves, then reads the books again; a refusal comes back as its message. */
-async function save(path: string, method: "POST" | "PUT", body: unknown): Promise<string | null> {
-  try {
-    await api(path, { method, body: JSON.stringify(body) });
-    await syncBooks();
-    return null;
-  } catch (error) { return message(error); }
+/** Saves, then reads the books again; a refusal comes back as its message. A second press joins the first. */
+function save(path: string, method: "POST" | "PUT", body: unknown): Promise<string | null> {
+  const sent = JSON.stringify(body);
+  return joinSave(`${method} ${path}\n${sent}`, async () => {
+    try {
+      await api(path, { method, body: sent });
+      await syncBooks();
+      return null;
+    } catch (error) { return message(error); }
+  });
 }
 
 export const addExpense = (input: Omit<Expense, "id" | "by">) => save("/finance/expenses", "POST", input);

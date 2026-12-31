@@ -13,6 +13,7 @@ import { PageHeader } from "@/components/shared/page-header";
 import { FilterChips, StatTile as Kpi, rowClick, workspaceHref } from "@/components/shared/stat-tile";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SavingButton } from "@/components/ui/saving-button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -256,7 +257,7 @@ function PayablesView({ me }: { me: string }) {
             <div className="flex flex-col gap-1.5"><Label htmlFor="bill-tds">TDS deducted (₹)</Label><div className="flex gap-1"><Input id="bill-tds" type="number" min={0} placeholder="0" value={tds} onChange={(e) => setTds(e.target.value)} /><select aria-label="TDS section" className={selectClass} value={tdsSection} onChange={(e) => setTdsSection(e.target.value)}>{["194C", "194J", "194I", "194H", "194Q", "194A"].map((code) => <option key={code}>{code}</option>)}</select></div></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="bill-due">Due date</Label><Input id="bill-due" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="bill-po">Purchase order (optional)</Label><select id="bill-po" className={selectClass} value={poId} onChange={(e) => setPoId(e.target.value)}><option value="">No order</option>{purchaseOrders.map((o) => <option key={o.id} value={o.id}>{o.number} · {o.vendor}</option>)}</select></div>
-            <Button className="self-end" disabled={!vendor || !vendorBillNo || !(Number(amount) > 0) || Number(gst) >= Number(amount) || Number(tds) >= Number(amount) - (Number(gst) || 0)} onClick={create}>Record bill</Button>
+            <SavingButton className="self-end" disabled={!vendor || !vendorBillNo || !(Number(amount) > 0) || Number(gst) >= Number(amount) || Number(tds) >= Number(amount) - (Number(gst) || 0)} onClick={create}>Record bill</SavingButton>
           </div>
         </CardContent>
       </Card>
@@ -285,7 +286,7 @@ function PayablesView({ me }: { me: string }) {
                       {owed > 0 ? (
                         <div className="flex items-center gap-2">
                           <Input aria-label={`Amount to pay on ${bill.number}`} type="number" min={0} className="h-8 w-28" value={payAmounts[bill.id] ?? ""} onChange={(e) => setPayAmounts((current) => ({ ...current, [bill.id]: e.target.value }))} />
-                          <Button size="sm" variant="secondary" disabled={held || !(Number(payAmounts[bill.id]) > 0)} title={held ? `Held: ${match.status}` : undefined} onClick={() => pay(bill.id)}>Pay</Button>
+                          <SavingButton size="sm" variant="secondary" disabled={held || !(Number(payAmounts[bill.id]) > 0)} title={held ? `Held: ${match.status}` : undefined} onClick={() => pay(bill.id)}>Pay</SavingButton>
                         </div>
                       ) : <span className="text-xs text-muted-foreground">Settled</span>}
                     </td>
@@ -458,7 +459,7 @@ function ExpensesView({ me }: { me: string }) {
           <p className="text-xs text-muted-foreground">Petty cash is a float kept for small payments. Top it up from the bank; a petty cash expense cannot be more than what is in hand.</p>
           <div className="flex flex-wrap items-center gap-2">
             <Input aria-label="Top-up amount" type="number" min={0} className="h-8 w-40" placeholder="Top-up ₹" value={topUp} onChange={(e) => setTopUp(e.target.value)} />
-            <Button size="sm" variant="secondary" disabled={!(Number(topUp) > 0)} onClick={topUpCash}>Top up from bank</Button>
+            <SavingButton size="sm" variant="secondary" disabled={!(Number(topUp) > 0)} onClick={topUpCash}>Top up from bank</SavingButton>
           </div>
         </CardContent>
       </Card>
@@ -472,7 +473,7 @@ function ExpensesView({ me }: { me: string }) {
             <Input aria-label="Expense amount" type="number" min={0} placeholder="Amount ex-GST ₹" value={amount} onChange={(e) => setAmount(e.target.value)} />
             <Input aria-label="GST rate" type="number" min={0} max={28} placeholder="GST %" value={gstRate} onChange={(e) => setGstRate(e.target.value)} />
             <select aria-label="Paid from" className={selectClass} value={paidFrom} onChange={(e) => setPaidFrom(e.target.value as "petty cash" | "bank")}><option value="petty cash">Petty cash</option><option value="bank">Bank</option></select>
-            <Button disabled={payee.trim().length < 2 || !(Number(amount) > 0)} onClick={save}>Record expense</Button>
+            <SavingButton disabled={payee.trim().length < 2 || !(Number(amount) > 0)} onClick={save}>Record expense</SavingButton>
           </div>
           <p className="text-xs text-muted-foreground">An expense counts as a cost in profit and loss at its amount before GST. A bank expense is paid with GST in cash flow.</p>
         </CardContent>
@@ -865,7 +866,7 @@ function CashFlowView({ me }: { me: string }) {
             <Input aria-label="Bank movement description" placeholder="e.g. Bank charges, September" value={description} onChange={(e) => setDescription(e.target.value)} />
             <Input aria-label="Bank movement amount" type="number" min={0} placeholder="Amount ₹" value={amount} onChange={(e) => setAmount(e.target.value)} />
             <select aria-label="Direction" className={selectClass} value={direction} onChange={(e) => setDirection(e.target.value as "in" | "out")}><option value="out">Money out</option><option value="in">Money in</option></select>
-            <Button disabled={description.trim().length < 3 || !(Number(amount) > 0)} onClick={saveEntry}>Record movement</Button>
+            <SavingButton disabled={description.trim().length < 3 || !(Number(amount) > 0)} onClick={saveEntry}>Record movement</SavingButton>
           </div>
           {bankEntries.map((entry) => (
             <p key={entry.id} className="text-xs"><span className="text-muted-foreground">{entry.date} · </span>{entry.description} · {entry.amount < 0 ? `-${money(Math.abs(entry.amount))}` : money(entry.amount)}</p>
@@ -3470,7 +3471,7 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
           </div>
           {error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}
         </div>
-        <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!canCreate} title={canCreate ? undefined : "Needs the billing:manage permission"} onClick={save}>Create invoice</Button></DialogFooter>
+        <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><SavingButton disabled={!canCreate} title={canCreate ? undefined : "Needs the billing:manage permission"} onClick={save}>Create invoice</SavingButton></DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -3502,7 +3503,7 @@ function PaymentDialog({ invoice, onClose }: { invoice: Invoice; onClose: () => 
           <div className="flex flex-col gap-1.5"><Label htmlFor="pay-ref">Reference</Label><Input id="pay-ref" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="UTR, cheque no. or receipt no." /></div>
           {error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}
         </div>
-        <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={save}>Record payment</Button></DialogFooter>
+        <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><SavingButton onClick={save}>Record payment</SavingButton></DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -3583,7 +3584,7 @@ function CreditNotesView({ me }: { me: string }) {
             <div className="flex flex-col gap-1.5"><Label htmlFor="cn-ticket">Support ticket (optional)</Label><select id="cn-ticket" className={selectClass} value={ticketId} onChange={(e) => setTicketId(e.target.value)}><option value="">None</option>{links.openTickets.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</select></div>
           </div>
           {invoice ? <p className="text-xs text-muted-foreground">Invoice total {money(invoiceTotals(invoice).total)}.</p> : null}
-          <Button className="w-fit" disabled={!invoiceId || !amount || !reason} onClick={create}>{kind === "write-off" ? "Raise write-off" : "Raise credit note"}</Button>
+          <SavingButton className="w-fit" disabled={!invoiceId || !amount || !reason} onClick={create}>{kind === "write-off" ? "Raise write-off" : "Raise credit note"}</SavingButton>
         </CardContent>
       </Card>
       <Card>
@@ -3679,13 +3680,13 @@ function FundsView({ me }: { me: string }) {
       <Card>
         <CardHeader><CardTitle className="text-base">Request funds</CardTitle></CardHeader>
         <CardContent className="grid gap-3">
-          <p className="text-xs text-muted-foreground">Up to {money(FUND_OWNER_LIMIT)} the owner approves. Above that, a second approval from finance is needed. You cannot approve your own request.</p>
+          <p className="text-xs text-muted-foreground">Up to {money(FUND_OWNER_LIMIT)} the owner approves. Above that, a second approval from finance is needed. You cannot approve your own request. An approved request adds its amount to the budget line, so more is left to spend; record the spend itself below.</p>
           <div className="grid gap-3 sm:grid-cols-4">
             <div className="flex flex-col gap-1.5 sm:col-span-2"><Label htmlFor="fr-purpose">Purpose</Label><Input id="fr-purpose" value={purpose} onChange={(e) => setPurpose(e.target.value)} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="fr-amount">Amount (₹)</Label><Input id="fr-amount" type="number" min={0} value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="fr-line">Budget line</Label><select id="fr-line" className={selectClass} value={lineId} onChange={(e) => setLineId(e.target.value)}><option value="">Choose…</option>{lines.map((line) => <option key={line.id} value={line.id}>{line.name}</option>)}</select></div>
           </div>
-          <Button className="w-fit" disabled={purpose.trim().length < 3 || !(Number(amount) > 0) || !lineId} onClick={async () => { const p = await addFundRequest({ purpose: purpose.trim(), amount: Number(amount), lineId, date: todayIso() }, me); if (p) { toast.error(p); return; } toast.success("Fund request sent for approval"); setPurpose(""); setAmount(""); }}>Send request</Button>
+          <SavingButton className="w-fit" disabled={purpose.trim().length < 3 || !(Number(amount) > 0) || !lineId} onClick={async () => { const p = await addFundRequest({ purpose: purpose.trim(), amount: Number(amount), lineId, date: todayIso() }, me); if (p) { toast.error(p); return; } toast.success("Fund request sent for approval"); setPurpose(""); setAmount(""); }}>Send request</SavingButton>
         </CardContent>
       </Card>
 
@@ -3729,7 +3730,7 @@ function FundsView({ me }: { me: string }) {
             <div className="flex flex-col gap-1.5"><Label htmlFor="dr-amount">Amount (₹)</Label><Input id="dr-amount" type="number" min={0} value={drawAmount} onChange={(e) => setDrawAmount(e.target.value)} /></div>
             <div className="flex flex-col gap-1.5 sm:col-span-2"><Label htmlFor="dr-note">Note</Label><Input id="dr-note" value={drawNote} onChange={(e) => setDrawNote(e.target.value)} /></div>
           </div>
-          <Button className="w-fit" disabled={!drawLine || !(Number(drawAmount) > 0) || drawNote.trim().length < 3} onClick={async () => { const p = await moveBudget("draw", drawLine, Number(drawAmount), drawNote.trim(), me, todayIso()); if (p) return toast.error(p); toast.success("Spend recorded"); setDrawAmount(""); setDrawNote(""); }}>Record spend</Button>
+          <SavingButton className="w-fit" disabled={!drawLine || !(Number(drawAmount) > 0) || drawNote.trim().length < 3} onClick={async () => { const p = await moveBudget("draw", drawLine, Number(drawAmount), drawNote.trim(), me, todayIso()); if (p) return toast.error(p); toast.success("Spend recorded"); setDrawAmount(""); setDrawNote(""); }}>Record spend</SavingButton>
           {draws.length > 0 ? <ul className="text-xs text-muted-foreground">{draws.slice(0, 5).map((draw) => <li key={draw.id}>{draw.date} · {lines.find((l) => l.id === draw.lineId)?.name} · {draw.amount < 0 ? `Released ${money(-draw.amount)}` : money(draw.amount)} · {draw.note} · by {draw.by}</li>)}</ul> : null}
         </CardContent>
       </Card>

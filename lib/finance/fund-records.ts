@@ -1,6 +1,7 @@
 "use client";
 
 import { api, message } from "@/lib/api/client";
+import { saveOnce } from "@/lib/api/save-once";
 import { syncBudgetLines, toPaise } from "@/lib/finance/finance-records";
 import { trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { type FundRequest, useFinanceStore } from "@/lib/stores/finance-store";
@@ -63,20 +64,16 @@ export async function addFundRequest(
   by: string,
 ): Promise<string | null> {
   try {
-    const row = await api<ServerFundRequest>("/finance/fund-requests", {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        key: `fund-${crypto.randomUUID()}`,
-        purpose: input.purpose,
-        amount_paise: toPaise(input.amount),
-        budget_line_key: input.lineId,
-      }),
-    });
-    keep(row);
-    useFinanceStore.setState((state) => ({
-      trail: withTrail(state.trail, trailEntry("finance", input.date, by, `Requested funds ${row.number} of ${formatMoney(input.amount)}: ${input.purpose}`)),
-    }));
+    await saveOnce<ServerFundRequest>("/finance/fund-requests", {
+      purpose: input.purpose,
+      amount_paise: toPaise(input.amount),
+      budget_line_key: input.lineId,
+    }, (row) => {
+      keep(row);
+      useFinanceStore.setState((state) => ({
+        trail: withTrail(state.trail, trailEntry("finance", input.date, by, `Requested funds ${row.number} of ${formatMoney(input.amount)}: ${input.purpose}`)),
+      }));
+    }, { prefix: "fund" });
     return null;
   } catch (error: unknown) {
     return message(error);

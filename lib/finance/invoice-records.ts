@@ -1,6 +1,7 @@
 "use client";
 
 import { api, message } from "@/lib/api/client";
+import { saveOnce } from "@/lib/api/save-once";
 import { toPaise } from "@/lib/finance/finance-records";
 import { trailEntry, withTrail } from "@/lib/stores/audit-trail";
 import { type CreditNote, type Invoice, type Payment, useFinanceStore } from "@/lib/stores/finance-store";
@@ -125,27 +126,6 @@ export async function syncInvoices(): Promise<void> {
   });
 }
 
-/**
- * One press is one record. While a save is on its way a second press of the same save joins it, and a
- * save that failed keeps its Idempotency-Key, so pressing again replays it and the server books it once.
- * The key is dropped once the server has the record; the next save is a new one.
- */
-const saves = new Map<string, { key: string; running: Promise<ServerInvoice> | null }>();
-
-function saveOnce(path: string, body: string, done: (row: ServerInvoice) => void, key: string = crypto.randomUUID()): Promise<ServerInvoice> {
-  const id = `${path}\n${body}`;
-  const save = saves.get(id) ?? { key, running: null };
-  saves.set(id, save);
-  save.running ??= api<ServerInvoice>(path, { method: "POST", headers: { "Idempotency-Key": save.key }, body })
-    .then((row) => {
-      saves.delete(id);
-      done(row);
-      return row;
-    })
-    .finally(() => { save.running = null; });
-  return save.running;
-}
-
 type NewInvoice = Omit<Invoice, "id" | "number" | "payments" | "createdBy">;
 
 /**
@@ -157,7 +137,7 @@ export async function createInvoice(input: NewInvoice, by: string, key?: string)
   const locked = periodLockProblem(input.date);
   if (locked) return { id: null, number: null, error: locked };
   try {
-    const body = JSON.stringify({
+    const body = {
       customer: input.customer,
       customer_company: input.customerCompany,
       deal_ref: input.dealId ?? null,
@@ -165,11 +145,11 @@ export async function createInvoice(input: NewInvoice, by: string, key?: string)
       due_date: input.dueDate,
       same_state: input.sameState,
       lines: input.lines.map((line) => ({ item: line.item, hsn: line.hsn, qty: line.qty, rate_paise: toPaise(line.rate), gst_rate: line.gstRate, discount_paise: toPaise(line.discount ?? 0), unit: line.unit || null })),
-    });
-    const row = await saveOnce("/finance/invoices", body, (saved) =>
+    };
+    const row = await saveOnce<ServerInvoice>("/finance/invoices", body, (saved) =>
       // One someone else had already made for this key is not this person's to log.
       apply(saved, key && saved.created_by !== by ? undefined : trailEntry("finance", input.date, by, `Created invoice ${saved.number} for ${input.customer} · ${shown(rupees(saved.total_paise))}`)),
-    key);
+    { key });
     return { id: row.id, number: row.number, error: null };
   } catch (error: unknown) {
     return { id: null, number: null, error: message(error) };
@@ -181,8 +161,8 @@ export async function recordInvoicePayment(invoiceId: string, payment: Omit<Paym
   const locked = periodLockProblem(payment.date);
   if (locked) return locked;
   try {
-    const body = JSON.stringify({ amount_paise: toPaise(payment.amount), method: payment.method, reference: payment.reference, paid_on: payment.date });
-    await saveOnce(`/finance/invoices/${encodeURIComponent(invoiceId)}/payments`, body, (row) =>
+    const body = { amount_paise: toPaise(payment.amount), method: payment.method, reference: payment.reference, paid_on: payment.date };
+    await saveOnce<ServerInvoice>(`/finance/invoices/${encodeURIComponent(invoiceId)}/payments`, body, (row) =>
       apply(row, trailEntry("finance", payment.date, by, `Payment ${shown(payment.amount)} recorded on ${row.number} (${payment.method})`)),
     );
     return null;
@@ -198,9 +178,9 @@ export async function raiseCreditNote(
 ): Promise<string | null> {
   const kind = input.kind ?? "credit";
   try {
-    const body = JSON.stringify({ amount_paise: toPaise(input.amount), kind, reason: input.reason, noted_on: input.date, ticket_ref: input.ticketId ?? null });
+    const body = { amount_paise: toPaise(input.amount), kind, reason: input.reason, noted_on: input.date, ticket_ref: input.ticketId ?? null };
     const label = kind === "write-off" ? "write-off" : "credit note";
-    await saveOnce(`/finance/invoices/${encodeURIComponent(input.invoiceId)}/credit-notes`, body, (row) => {
+    await saveOnce<ServerInvoice>(`/finance/invoices/${encodeURIComponent(input.invoiceId)}/credit-notes`, body, (row) => {
       const note = row.credit_notes[row.credit_notes.length - 1];
       apply(row, trailEntry("finance", input.date, by, `Requested ${label} ${note.number} of ${shown(input.amount)} against ${row.number}`));
     });

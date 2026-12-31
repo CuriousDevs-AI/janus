@@ -1,6 +1,7 @@
 "use client";
 
 import { api, message } from "@/lib/api/client";
+import { saveOnce } from "@/lib/api/save-once";
 import { newId } from "@/lib/stores/new-id";
 import { toPaise } from "@/lib/finance/finance-records";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
@@ -395,19 +396,16 @@ export async function receiveStock(
   const item = useOperationsStore.getState().items.find((row) => row.id === input.itemId);
   if (!item) return "Choose an item.";
   try {
-    await api(`/operations/items/${encodeURIComponent(input.itemId)}/receipts`, {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        location_id: input.locationId,
-        batch_no: input.batchNo,
-        expiry: input.expiry,
-        qty: input.qty,
-        reason: input.reason.trim() || "Goods received",
-      }),
+    await saveOnce(`/operations/items/${encodeURIComponent(input.itemId)}/receipts`, {
+      location_id: input.locationId,
+      batch_no: input.batchNo,
+      expiry: input.expiry,
+      qty: input.qty,
+      reason: input.reason.trim() || "Goods received",
+    }, async () => {
+      await syncOperations();
+      addTrail(trailEntry("operations", TODAY, by, `Received ${input.qty} ${item.unit} of ${item.name}${input.batchNo ? ` (batch ${input.batchNo})` : ""}`));
     });
-    await syncOperations();
-    addTrail(trailEntry("operations", TODAY, by, `Received ${input.qty} ${item.unit} of ${item.name}${input.batchNo ? ` (batch ${input.batchNo})` : ""}`));
     return null;
   } catch (error: unknown) {
     return message(error);
@@ -424,22 +422,19 @@ export async function requestAdjustment(
   const item = useOperationsStore.getState().items.find((row) => row.id === input.itemId);
   if (!item) return "Choose an item.";
   try {
-    const row = await api<ServerAdjustment>(`/operations/items/${encodeURIComponent(input.itemId)}/adjustments`, {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({ location_id: input.locationId, batch_no: input.batchNo, qty: input.qty, reason: input.reason.trim() }),
+    await saveOnce<ServerAdjustment>(`/operations/items/${encodeURIComponent(input.itemId)}/adjustments`, { location_id: input.locationId, batch_no: input.batchNo, qty: input.qty, reason: input.reason.trim() }, async (row) => {
+      await syncOperations();
+      const change = `${input.qty > 0 ? "+" : ""}${input.qty} ${item.unit} of ${item.name}`;
+      const value = row.value_paise / 100;
+      addTrail(
+        trailEntry(
+          "operations",
+          TODAY,
+          by,
+          row.status === "pending" ? `Requested adjustment ${change} (${formatMoney(value)}), waiting approval` : `Adjusted ${change}`,
+        ),
+      );
     });
-    await syncOperations();
-    const change = `${input.qty > 0 ? "+" : ""}${input.qty} ${item.unit} of ${item.name}`;
-    const value = row.value_paise / 100;
-    addTrail(
-      trailEntry(
-        "operations",
-        TODAY,
-        by,
-        row.status === "pending" ? `Requested adjustment ${change} (${formatMoney(value)}), waiting approval` : `Adjusted ${change}`,
-      ),
-    );
     return null;
   } catch (error: unknown) {
     return message(error);
@@ -481,22 +476,19 @@ export async function createDispatch(input: DispatchInput, by: string): Promise<
   const locked = periodLockProblem(TODAY);
   if (locked) return locked;
   try {
-    const row = await api<ServerDispatch>("/operations/dispatches", {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        location_id: input.locationId,
-        customer: input.customer,
-        customer_company: input.customerCompany,
-        deal_ref: input.dealId ?? null,
-        transporter: input.transporter ?? null,
-        lr_number: input.lrNumber ?? null,
-        lines: input.lines.map((line) => ({ item_key: line.itemId, batch_no: line.batchNo, qty: line.qty, rate_paise: toPaise(line.rate) })),
-      }),
+    await saveOnce<ServerDispatch>("/operations/dispatches", {
+      location_id: input.locationId,
+      customer: input.customer,
+      customer_company: input.customerCompany,
+      deal_ref: input.dealId ?? null,
+      transporter: input.transporter ?? null,
+      lr_number: input.lrNumber ?? null,
+      lines: input.lines.map((line) => ({ item_key: line.itemId, batch_no: line.batchNo, qty: line.qty, rate_paise: toPaise(line.rate) })),
+    }, async (row) => {
+      await syncOperations();
+      const units = row.lines.reduce((sum, line) => sum + line.qty, 0);
+      addTrail(trailEntry("operations", TODAY, by, `Dispatched ${row.number} to ${row.customer} · ${units} units`));
     });
-    await syncOperations();
-    const units = row.lines.reduce((sum, line) => sum + line.qty, 0);
-    addTrail(trailEntry("operations", TODAY, by, `Dispatched ${row.number} to ${row.customer} · ${units} units`));
     return null;
   } catch (error: unknown) {
     return message(error);
@@ -540,13 +532,10 @@ export async function authoriseReturn(
   const locked = periodLockProblem(TODAY);
   if (locked) return locked;
   try {
-    const row = await api<ServerReturn>("/operations/returns", {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({ dispatch_id: Number(input.dispatchId), item_key: input.itemId, qty: input.qty, reason: input.reason.trim() }),
+    await saveOnce<ServerReturn>("/operations/returns", { dispatch_id: Number(input.dispatchId), item_key: input.itemId, qty: input.qty, reason: input.reason.trim() }, async (row) => {
+      await syncOperations();
+      addTrail(trailEntry("operations", TODAY, by, `Authorised ${row.number} for ${input.qty} from ${input.dispatchId}`));
     });
-    await syncOperations();
-    addTrail(trailEntry("operations", TODAY, by, `Authorised ${row.number} for ${input.qty} from ${input.dispatchId}`));
     return null;
   } catch (error: unknown) {
     return message(error);
@@ -578,21 +567,18 @@ export async function sendTransfer(
   const locked = periodLockProblem(TODAY);
   if (locked) return locked;
   try {
-    const row = await api<ServerTransfer>("/operations/transfers", {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        item_key: input.itemId,
-        batch_no: input.batchNo ?? null,
-        qty: input.qty,
-        from_location_id: input.fromLocationId,
-        to_location_id: input.toLocationId,
-        transporter: input.transporter,
-        lr_number: input.lrNumber || null,
-      }),
+    await saveOnce<ServerTransfer>("/operations/transfers", {
+      item_key: input.itemId,
+      batch_no: input.batchNo ?? null,
+      qty: input.qty,
+      from_location_id: input.fromLocationId,
+      to_location_id: input.toLocationId,
+      transporter: input.transporter,
+      lr_number: input.lrNumber || null,
+    }, async (row) => {
+      await syncOperations();
+      addTrail(trailEntry("operations", TODAY, by, `Sent ${input.qty} of ${row.item_key} under ${row.number}`));
     });
-    await syncOperations();
-    addTrail(trailEntry("operations", TODAY, by, `Sent ${input.qty} of ${row.item_key} under ${row.number}`));
     return null;
   } catch (error: unknown) {
     return message(error);
@@ -626,17 +612,14 @@ export async function recordCount(
   const locked = periodLockProblem(TODAY);
   if (locked) return locked;
   try {
-    const row = await api<ServerCount>("/operations/counts", {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        location_id: locationId,
-        lines: counts.map((line) => ({ item_key: line.itemId, batch_no: line.batchNo ?? null, counted: line.counted })),
-      }),
+    await saveOnce<ServerCount>("/operations/counts", {
+      location_id: locationId,
+      lines: counts.map((line) => ({ item_key: line.itemId, batch_no: line.batchNo ?? null, counted: line.counted })),
+    }, async (row) => {
+      await syncOperations();
+      const differences = row.lines.filter((line) => line.variance !== 0).length;
+      addTrail(trailEntry("operations", TODAY, by, `Counted ${row.number}: ${differences} difference${differences === 1 ? "" : "s"}`));
     });
-    await syncOperations();
-    const differences = row.lines.filter((line) => line.variance !== 0).length;
-    addTrail(trailEntry("operations", TODAY, by, `Counted ${row.number}: ${differences} difference${differences === 1 ? "" : "s"}`));
     return null;
   } catch (error: unknown) {
     return message(error);
@@ -651,18 +634,14 @@ export async function addPurchaseOrder(
   const locked = periodLockProblem(TODAY);
   if (locked) return locked;
   try {
-    const row = await api<ServerPurchaseOrder>("/operations/purchase-orders", {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        key: `po-${crypto.randomUUID()}`,
-        vendor: input.vendor,
-        location_id: input.locationId,
-        lines: input.lines.map((line) => ({ item_key: line.itemId, qty: line.qty, rate_paise: toPaise(line.rate) })),
-      }),
-    });
-    await syncOperations();
-    addTrail(trailEntry("operations", TODAY, by, `Raised purchase order ${row.number} to ${row.vendor}`));
+    await saveOnce<ServerPurchaseOrder>("/operations/purchase-orders", {
+      vendor: input.vendor,
+      location_id: input.locationId,
+      lines: input.lines.map((line) => ({ item_key: line.itemId, qty: line.qty, rate_paise: toPaise(line.rate) })),
+    }, async (row) => {
+      await syncOperations();
+      addTrail(trailEntry("operations", TODAY, by, `Raised purchase order ${row.number} to ${row.vendor}`));
+    }, { prefix: "po" });
     return null;
   } catch (error: unknown) {
     return message(error);
@@ -679,14 +658,11 @@ export async function receiveAgainstPO(
   if (locked) return locked;
   const order = useOperationsStore.getState().purchaseOrders.find((item) => item.id === poId);
   try {
-    await api<ServerPurchaseOrder>(`/operations/purchase-orders/${encodeURIComponent(poId)}/receive`, {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({ receipts: receipts.map((receipt) => ({ item_key: receipt.itemId, qty: receipt.qty })) }),
+    await saveOnce<ServerPurchaseOrder>(`/operations/purchase-orders/${encodeURIComponent(poId)}/receive`, { receipts: receipts.map((receipt) => ({ item_key: receipt.itemId, qty: receipt.qty })) }, async () => {
+      await syncOperations();
+      const summary = receipts.map((receipt) => `${receipt.qty} ${useOperationsStore.getState().items.find((item) => item.id === receipt.itemId)?.unit ?? ""}`).join(", ");
+      addTrail(trailEntry("operations", TODAY, by, `Received goods against ${order?.number ?? poId}: ${summary}`));
     });
-    await syncOperations();
-    const summary = receipts.map((receipt) => `${receipt.qty} ${useOperationsStore.getState().items.find((item) => item.id === receipt.itemId)?.unit ?? ""}`).join(", ");
-    addTrail(trailEntry("operations", TODAY, by, `Received goods against ${order?.number ?? poId}: ${summary}`));
     return null;
   } catch (error: unknown) {
     return message(error);
@@ -699,21 +675,17 @@ export async function addRequisition(
   by: string,
 ): Promise<string | null> {
   try {
-    const row = await api<ServerRequisition>("/operations/requisitions", {
-      method: "POST",
-      headers: { "Idempotency-Key": crypto.randomUUID() },
-      body: JSON.stringify({
-        key: `req-${crypto.randomUUID()}`,
-        item_key: input.itemId,
-        qty: input.qty,
-        estimated_rate_paise: toPaise(input.estimatedRate),
-        location_id: input.locationId,
-        budget_line_key: input.budgetLineId,
-        reason: input.reason.trim(),
-      }),
-    });
-    await syncOperations();
-    addTrail(trailEntry("operations", TODAY, by, `Raised requisition ${row.number} for ${input.qty}`));
+    await saveOnce<ServerRequisition>("/operations/requisitions", {
+      item_key: input.itemId,
+      qty: input.qty,
+      estimated_rate_paise: toPaise(input.estimatedRate),
+      location_id: input.locationId,
+      budget_line_key: input.budgetLineId,
+      reason: input.reason.trim(),
+    }, async (row) => {
+      await syncOperations();
+      addTrail(trailEntry("operations", TODAY, by, `Raised requisition ${row.number} for ${input.qty}`));
+    }, { prefix: "req" });
     return null;
   } catch (error: unknown) {
     return message(error);
