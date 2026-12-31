@@ -402,13 +402,15 @@ async def set_status(data: schemas.StatusIn, actor: CurrentActor, db: Db) -> sch
 
 
 @router.post("/typing", status_code=204)
-async def typing(data: schemas.TypingIn, actor: CurrentActor) -> Response:
+async def typing(data: schemas.TypingIn, actor: CurrentActor, db: Db) -> Response:
+    await service.ensure_readable(db, actor, data.space_id)
     service.start_typing(actor.session.tenant_id, actor.user.id, data.space_id)
     return Response(status_code=204)
 
 
 @router.get("/typing/{space_id}")
 async def who_typing(space_id: int, actor: CurrentActor, db: Db) -> dict[str, object]:
+    await service.ensure_readable(db, actor, space_id)
     uids = service.get_typing_users(actor.session.tenant_id, space_id, exclude=actor.user.id)
     if not uids:
         return {"typing": []}

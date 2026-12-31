@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import time
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -715,3 +716,103 @@ async def test_a_fresh_join_drops_messages_from_an_earlier_call(
     await client.post(f"/v1/team/voice/{space}/join", headers=asha)
     replay = (await client.get(f"/v1/team/voice/{space}/signals", headers=asha)).json()
     assert replay == []
+
+
+async def test_a_private_channel_is_not_found_by_anyone_outside_it(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner, asha, ravi, ids = await _two_members(client, mailbox)
+    made = await client.post(
+        "/v1/team/channels", headers=asha, json={"name": "deal-room", "private": True}
+    )
+    space = made.json()["id"]
+    added = await client.post(
+        f"/v1/team/channels/{space}/members",
+        headers=asha,
+        json={"user_id": ids["ravi@example.com"]},
+    )
+    assert added.status_code == 201, added.text
+    sent = await client.post(
+        f"/v1/team/spaces/{space}/messages",
+        headers={**asha, **_key("deal-1")},
+        json={"body": "The price is secret"},
+    )
+    message = sent.json()["id"]
+    reply = await client.post(
+        f"/v1/team/spaces/{space}/messages",
+        headers={**ravi, **_key("deal-2")},
+        json={"body": "Agreed", "parent_id": int(message)},
+    )
+    assert reply.status_code == 201, reply.text
+    assert (await client.post(f"/v1/team/messages/{message}/save", headers=ravi)).status_code == 200
+    file = await client.post(
+        f"/v1/team/spaces/{space}/files",
+        headers={**asha, **_key("deal-3")},
+        files={"file": ("price.txt", b"secret", "text/plain")},
+    )
+    assert file.status_code == 201, file.text
+    attachment = file.json()["attachments"][0]["id"]
+    later = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    me = ids["owner@example.com"]
+
+    reads = [
+        f"/spaces/{space}/messages",
+        f"/spaces/{space}/pinned",
+        f"/spaces/{space}/detail",
+        f"/spaces/{space}/media",
+        f"/messages/{message}/replies",
+        f"/messages/{message}/seen",
+        f"/messages/{message}/info",
+        f"/attachments/{attachment}",
+        f"/typing/{space}",
+        f"/voice/{space}",
+        f"/voice/{space}/history",
+        f"/voice/{space}/signals",
+        f"/voice/{space}/stream",
+    ]
+    acts: list[tuple[str, str, dict[str, object] | None]] = [
+        ("POST", f"/channels/{space}/join", None),
+        ("POST", f"/channels/{space}/leave", None),
+        ("POST", f"/channels/{space}/members", {"user_id": me}),
+        ("DELETE", f"/channels/{space}/members/{me}", None),
+        ("DELETE", f"/spaces/{space}/members/{me}", None),
+        ("POST", f"/spaces/{space}/messages", {"body": "Hello"}),
+        ("POST", f"/spaces/{space}/read", {"last_message_id": int(message)}),
+        ("POST", f"/spaces/{space}/favourite", None),
+        ("POST", f"/spaces/{space}/mute", None),
+        ("PATCH", f"/spaces/{space}/topic", {"topic": "Changed"}),
+        ("PATCH", f"/spaces/{space}/settings", {"name": "taken-over"}),
+        ("POST", f"/spaces/{space}/schedule", {"body": "Later", "send_at": later}),
+        ("POST", "/typing", {"space_id": int(space)}),
+        ("POST", f"/messages/{message}/reactions", {"emoji": "👍"}),
+        ("POST", f"/messages/{message}/pin", None),
+        ("POST", f"/messages/{message}/save", None),
+        ("POST", f"/messages/{message}/unsave", None),
+        ("POST", f"/messages/{message}/seen", None),
+        ("POST", f"/voice/{space}/join", None),
+    ]
+    # The Owner is outside it as well.
+    for path in reads:
+        answer = await client.get(f"/v1/team{path}", headers=owner.headers)
+        assert answer.status_code == 404, (path, answer.status_code, answer.text)
+    for number, (method, path, body) in enumerate(acts):
+        answer = await client.request(
+            method,
+            f"/v1/team{path}",
+            headers={**owner.headers, **_key(f"outside-{number}")},
+            json=body,
+        )
+        assert answer.status_code == 404, (path, answer.status_code, answer.text)
+
+    # Someone in it reads it, and stops once taken out, in their own lists too.
+    assert (await client.get(f"/v1/team/spaces/{space}/messages", headers=ravi)).status_code == 200
+    for listed in ("saved", "threads"):
+        assert len((await client.get(f"/v1/team/{listed}", headers=ravi)).json()) == 1, listed
+    out = await client.delete(
+        f"/v1/team/channels/{space}/members/{ids['ravi@example.com']}", headers=asha
+    )
+    assert out.status_code == 200, out.text
+    for listed in ("saved", "threads"):
+        assert (await client.get(f"/v1/team/{listed}", headers=ravi)).json() == [], listed
+    gone = await client.get(f"/v1/team/spaces/{space}/messages", headers=ravi)
+    assert gone.status_code == 404

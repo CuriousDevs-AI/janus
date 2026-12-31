@@ -2070,13 +2070,14 @@ async def _send_notification(db: AsyncSession, call: StepCall) -> dict[str, Any]
             TeamSpace.name == name,
         )
     )
-    if space is None:
+    joined = space and await _member(db, space.id, call.who.user_id)
+    if space is None or (space.private and joined is None):
         raise StepError("channel_not_found", f"There is no Team Chat channel called #{name}.")
     if space.announcements and ANNOUNCER not in call.who.permissions:
         raise StepError(
             "announcers_only", "Only people who make announcements can post in this channel."
         )
-    if await _member(db, space.id, call.who.user_id) is None:
+    if joined is None:
         raise StepError("not_joined", f"The person this run acts for has not joined #{name}.")
     if call.test:
         return {"detail": f"Would post in #{name}: “{body}”", "output": {}}

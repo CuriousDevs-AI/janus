@@ -1,6 +1,7 @@
-"""Team chat: channels the whole company can read, and direct conversations between two people.
+"""Team chat: channels the whole company can read, private channels, and direct conversations.
 
-Every member can read a channel and see who is in it. Posting in a channel needs a join. A direct
+Every member can read an open channel and see who is in it. Posting in a channel needs a join. A
+private channel is not found by anyone outside it, the Owner included. A direct
 conversation is read and written only by its two members. Replies go one level deep, under the
 message they answer. Sends are idempotent on the Idempotency-Key, so a retry never posts twice.
 """
@@ -88,10 +89,27 @@ async def _member(db: Db, space_id: int, user_id: int) -> TeamSpaceMember | None
     return found
 
 
+def _members_only(space: TeamSpace) -> bool:
+    return space.kind in ("dm", "group") or space.private
+
+
+def _readable_spaces(actor: Actor) -> Select[tuple[int]]:
+    """The spaces _readable lets the person read, for lists that span many of them."""
+    mine = select(TeamSpaceMember.space_id).where(TeamSpaceMember.user_id == actor.user.id)
+    return select(TeamSpace.id).where(
+        TeamSpace.tenant_id == actor.session.tenant_id,
+        or_(
+            and_(TeamSpace.kind.in_(["channel", "voice"]), TeamSpace.private.is_(False)),
+            TeamSpace.id.in_(mine),
+        ),
+    )
+
+
 async def _readable(db: Db, actor: Actor, space: TeamSpace) -> TeamSpaceMember | None:
-    """Channels are readable by every member of the company. A conversation is not."""
+    """Open channels are readable by every member of the company. A private channel or a
+    conversation only by the people in it: to anyone else it does not exist."""
     member = await _member(db, space.id, actor.user.id)
-    if space.kind in ("dm", "group") and member is None:
+    if _members_only(space) and member is None:
         raise ApiError("not_found", "Conversation not found.", 404)
     return member
 
@@ -109,7 +127,7 @@ async def _postable(db: Db, actor: Actor, space: TeamSpace) -> TeamSpaceMember:
     if space.announcements and not _announcer(actor):
         raise ApiError("announcers_only", "Only people who make announcements can post here.", 403)
     member = await _member(db, space.id, actor.user.id)
-    if space.kind in ("dm", "group") and member is None:
+    if _members_only(space) and member is None:
         raise ApiError("not_found", "Conversation not found.", 404)
     if member is None:
         raise ApiError("not_joined", "Join this channel to post in it.", 403)
@@ -721,9 +739,7 @@ async def join_channel(db: Db, actor: Actor, space_id: int) -> schemas.SpaceOut:
     space = await _space(db, actor.session.tenant_id, space_id)
     if space.kind not in ("channel", "voice"):
         raise ApiError("not_a_channel", "Only a channel can be joined.", 422)
-    if space.private and await _member(db, space.id, actor.user.id) is None:
-        raise ApiError("private_channel", "This channel is private. Ask a member to add you.", 403)
-    if await _member(db, space.id, actor.user.id) is None:
+    if await _readable(db, actor, space) is None:
         db.add(TeamSpaceMember(tenant_id=space.tenant_id, space_id=space.id, user_id=actor.user.id))
         await db.flush()
     return await _space_out(db, actor, space)
@@ -735,7 +751,7 @@ async def leave_channel(db: Db, actor: Actor, space_id: int) -> schemas.SpaceOut
         raise ApiError("not_a_channel", "Only a channel can be left.", 422)
     if space.announcements:
         raise ApiError("announcements_stay", "Everyone stays in announcements.", 422)
-    member = await _member(db, space.id, actor.user.id)
+    member = await _readable(db, actor, space)
     if member is not None:
         await db.delete(member)
         await db.flush()
@@ -1622,6 +1638,7 @@ async def latest_announcements(
                 TeamMessage.deleted_at.is_(None),
                 TeamMessage.id > after,
                 TeamSpace.kind.in_(["channel", "voice"]),
+                TeamSpace.id.in_(_readable_spaces(actor)),
             )
             .order_by(TeamMessage.id.desc())
             .limit(limit)
@@ -1675,8 +1692,9 @@ async def mark_seen(db: Db, actor: Actor, message_id: int) -> dict[str, object]:
 
 
 async def seen_by(db: Db, actor: Actor, message_id: int) -> list[dict[str, object]]:
-    """List who has seen a message (for admin/HR use)."""
+    """List who has seen a message, for anyone who can read it."""
     row = await _message(db, actor.session.tenant_id, message_id)
+    await _readable(db, actor, await _space(db, actor.session.tenant_id, row.space_id))
     results = (
         await db.execute(
             select(TeamMessageSeen.user_id, TeamMessageSeen.seen_at)
@@ -1919,6 +1937,7 @@ async def save_message(db: Db, actor: Actor, message_id: int) -> schemas.Message
 
 async def unsave_message(db: Db, actor: Actor, message_id: int) -> schemas.MessageOut:
     row = await _message(db, actor.session.tenant_id, message_id)
+    await _readable(db, actor, await _space(db, actor.session.tenant_id, row.space_id))
     saved = await db.scalar(
         select(TeamSavedMessage).where(
             TeamSavedMessage.user_id == actor.user.id,
@@ -1935,7 +1954,12 @@ async def saved_messages(db: Db, actor: Actor, limit: int = 50) -> list[schemas.
     saved_ids = (
         await db.scalars(
             select(TeamSavedMessage.message_id)
-            .where(TeamSavedMessage.user_id == actor.user.id)
+            .join(TeamMessage, TeamMessage.id == TeamSavedMessage.message_id)
+            .where(
+                TeamSavedMessage.user_id == actor.user.id,
+                # Not from a private channel or group they have since left.
+                TeamMessage.space_id.in_(_readable_spaces(actor)),
+            )
             .order_by(TeamSavedMessage.saved_at.desc())
             .limit(limit)
         )
@@ -2008,7 +2032,10 @@ async def my_threads(db: Db, actor: Actor, limit: int = 30) -> list[schemas.Mess
         await db.scalars(
             select(TeamMessage)
             .join(latest, TeamMessage.id == latest.c.parent_id)
-            .where(TeamMessage.tenant_id == tenant_id)
+            .where(
+                TeamMessage.tenant_id == tenant_id,
+                TeamMessage.space_id.in_(_readable_spaces(actor)),
+            )
             .order_by(latest.c.last_activity.desc())
             .limit(limit)
         )
@@ -2027,6 +2054,7 @@ def _can_manage_members(actor: Actor, space: TeamSpace) -> bool:
 
 async def add_member(db: Db, actor: Actor, space_id: int, user_id: int) -> schemas.SpaceOut:
     space = await _space(db, actor.session.tenant_id, space_id)
+    await _readable(db, actor, space)
     if space.kind not in ("channel", "voice", "group"):
         raise ApiError("not_allowed", "Members can only be added to channels and groups.", 422)
     if await _member(db, space.id, actor.user.id) is None:
@@ -2048,6 +2076,7 @@ async def add_member(db: Db, actor: Actor, space_id: int, user_id: int) -> schem
 
 async def remove_member(db: Db, actor: Actor, space_id: int, user_id: int) -> schemas.SpaceOut:
     space = await _space(db, actor.session.tenant_id, space_id)
+    await _readable(db, actor, space)
     if space.kind not in ("channel", "voice", "group"):
         raise ApiError("not_allowed", "Members can only be removed from channels and groups.", 422)
     if space.announcements:
@@ -2212,8 +2241,8 @@ async def sync_source_members(
 async def mail_for(db: Db, actor: Actor, message: schemas.MessageOut) -> list[tuple[str, str, str]]:
     """The emails a new post sends, as (to, subject, body).
 
-    An announcement goes to everyone who can read it: the whole company for a channel. Kudos go to
-    the person thanked. Other posts send no email.
+    An announcement goes to everyone who can read it: the whole company for an open channel, its
+    members for a private one. Kudos go to the person thanked. Other posts send no email.
     """
     link = (
         f"{get_settings().frontend_url.rstrip('/')}/team?space={message.spaceId}"
@@ -2221,10 +2250,18 @@ async def mail_for(db: Db, actor: Actor, message: schemas.MessageOut) -> list[tu
     )
     tenant_id = actor.session.tenant_id
     if message.kind == "announcement":
+        space = await _space(db, tenant_id, int(message.spaceId))
+        inside = set(
+            (
+                await db.scalars(
+                    select(TeamSpaceMember.user_id).where(TeamSpaceMember.space_id == space.id)
+                )
+            ).all()
+        )
         rows = [
             (email,)
             for user_id, _, email in await org_service.active_people(db, tenant_id)
-            if user_id != actor.user.id
+            if user_id != actor.user.id and (user_id in inside or not _members_only(space))
         ]
         subject = f"Announcement: {message.title or (message.body or '')[:60]}"
         text = (
@@ -2376,6 +2413,10 @@ async def get_presence(db: Db, actor: Actor) -> list[schemas.PresenceOut]:
             )
         )
     return out
+
+
+async def ensure_readable(db: Db, actor: Actor, space_id: int) -> None:
+    await _readable(db, actor, await _space(db, actor.session.tenant_id, space_id))
 
 
 def start_typing(tenant_id: int, user_id: int, space_id: int) -> None:
@@ -2575,7 +2616,7 @@ async def schedule_message(
     if data.send_at <= now:
         raise ApiError("invalid_time", "Schedule a time in the future.", 422)
     space = await _space(db, actor.session.tenant_id, space_id)
-    await _readable(db, actor, space)
+    await _postable(db, actor, space)
     row = TeamScheduledMessage(
         tenant_id=actor.session.tenant_id,
         space_id=space.id,
@@ -2675,7 +2716,9 @@ async def _flush_tenant(db: Db, tenant_id: int, now: datetime) -> int:
                 TeamMessage.idempotency_key == key,
             )
         )
-        if not existing:
+        space = await _space(db, tenant_id, row.space_id)
+        left = _members_only(space) and await _member(db, space.id, row.author_id) is None
+        if not existing and not left:  # nothing is posted where its author no longer is
             msg = TeamMessage(
                 tenant_id=row.tenant_id,
                 space_id=row.space_id,
