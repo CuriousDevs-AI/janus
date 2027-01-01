@@ -64,10 +64,10 @@ const periodViews = ["overview", "analytics", "finance"];
 // The views a plan may not include (keys of the server's billing.plans.ENTITLEMENTS).
 const viewPlan: Record<string, string> = { analytics: "portfolio_analytics", finance: "group_finance", compliance: "compliance" };
 
-function SetupBanner() {
-  const setup = useApi<{ setupCompleted: boolean; completedSteps: string[] }>("/business/setup");
-  if (!setup.data || isSetupDone(setup.data)) return null;
-  const { done, total } = setupProgress(setup.data.completedSteps);
+/** The page's own copy of the setup, so the bar and the steps below it never disagree. */
+function SetupBanner({ setup }: { setup: { setupCompleted: boolean; completedSteps: string[] } | null | undefined }) {
+  if (!setup || isSetupDone(setup)) return null;
+  const { done, total } = setupProgress(setup.completedSteps);
   const remaining = total - done;
   return (
     <div className="mx-6 mt-4">
@@ -118,6 +118,8 @@ export function Portfolio() {
   const [title, base] = titles[shownView];
   const description = !owner && shownView === "overview" ? "Every company shared with you, at a glance." : base;
   const list = (summary.data?.companies ?? []).map((item) => preview === "group_analyst" ? withoutMoney(item) : item);
+  // A company still being set up is not asked for its PAN and entity type before it has a name.
+  const started = setupDone ? list : list.map((item) => item.current ? { ...item, complianceGaps: [] } : item);
   const withMoney = list.filter((item): item is WithMoney => item.money !== null);
 
   function body() {
@@ -139,17 +141,17 @@ export function Portfolio() {
       case "notifications": return <><Notifications list={list} /><ThresholdsCard /></>;
       case "intelligence": return <Intelligence list={list} period={summary.data.period} />;
       case "compliance": return <ComplianceView list={list} onChanged={summary.reload} />;
-      case "work": return <WorkInbox list={list} />;
+      case "work": return <WorkInbox list={started} />;
       case "billing": return <Plan />;
       case "ai-keys": return <AiKeys />;
       case "activity": return <Activity list={list} />;
-      default: return <Overview list={list} owner={owner} period={summary.data.period} />;
+      default: return <Overview list={started} owner={owner} period={summary.data.period} />;
     }
   }
 
   return <PreviewRole.Provider value={preview}><div className="mx-auto flex max-w-[1240px] flex-col">
     {preview && <div role="status" className="mx-6 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-accent-border bg-accent-muted px-3 py-2 text-sm print:hidden"><span>You are seeing the Portfolio as a <strong>{roleLabel(preview)}</strong> would, on every page until you exit. {preview === "group_analyst" ? "Money from the books is hidden: sales, costs, profit, what customers owe, bills and salaries. Deal values from CRM stay visible, as they are for this role." : "Money is shown."} They cannot open the companies or change anything.</span><Button size="sm" variant="secondary" onClick={() => { writePreview(null); router.replace("/portfolio?view=people"); }}>Exit preview</Button></div>}
-    {owner && <SetupBanner />}
+    {owner && <SetupBanner setup={setupStatus.data} />}
     <PageHeader title={title} description={description} actions={list.length > 0 && <div className="flex flex-wrap gap-2">{summary.data && periodViews.includes(view) && <ExportButtons list={list} period={summary.data.period} />}</div>} />
     <div className="flex flex-col gap-6 px-6 pb-10">
       {!summary.loading && !summary.error && summary.data && list.length > 0 && (periodViews.includes(view) || view === "intelligence") && <PeriodBar period={summary.data.period} chosen={period} updating={summary.stale} />}

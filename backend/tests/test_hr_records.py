@@ -340,3 +340,30 @@ async def test_a_page_open_on_another_company_changes_no_hr_records(
     ] * 4
     here = (await client.get(url, headers=headers)).json()["records"]
     assert here.get("candidate", []) == []
+
+
+async def test_joiners_and_late_joiner_tasks_show_on_the_overview_and_the_audit_names_them(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = (await _company(client, mailbox))[0]
+    soon = (datetime.now(UTC).date() + timedelta(days=20)).isoformat()
+    joiner = _employee("emp-009", "Kavya", "kavya@example.com", "emp-001", 40000)
+    task = {"id": "onb-1", "employeeId": "emp-009", "title": "Laptop", "status": "open"}
+    for kind, data in (
+        ("employee", joiner | {"joiningDate": soon, "status": "onboarding"}),
+        ("onboarding", task | {"dueAt": LAST_WEEK}),
+    ):
+        saved = await client.put(
+            f"/v1/hr/records/{kind}/{data['id']}",
+            headers=owner.headers,
+            json={"data": data, "expected_version": 0},
+        )
+        assert saved.status_code == 200, saved.text
+    company = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()[
+        "companies"
+    ][0]
+    assert company["people"]["joining"] == 1 and company["people"]["lateJoinerTasks"] == 1
+    assert any("1 task for new joiners is past" in line["text"] for line in company["attention"])
+    audit = (await client.get("/v1/audit/events", headers=owner.headers)).text
+    assert "Changed the employee record of Kavya" in audit
+    assert "Changed a joining task of Kavya" in audit

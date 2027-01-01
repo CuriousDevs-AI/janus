@@ -126,6 +126,29 @@ async def trail_subject(db: Db, tenant_id: int, record_key: str) -> str:
     return subject
 
 
+async def whose(db: Db, tenant_id: int, kind: str, key: str) -> str | None:
+    """The person an HR record is about, for the audit log: the name, never what it holds."""
+    data = await db.scalar(
+        select(HrRecord.data).where(
+            HrRecord.tenant_id == tenant_id, HrRecord.kind == kind, HrRecord.key == key
+        )
+    )
+    if data is None:
+        return None
+    name = data.get("employeeName") or (
+        data.get("name") if kind in ("employee", "candidate") else None
+    )
+    if not name and isinstance(data.get("employeeId"), str):
+        name = await db.scalar(
+            select(HrRecord.data["name"].astext).where(
+                HrRecord.tenant_id == tenant_id,
+                HrRecord.kind == "employee",
+                HrRecord.key == data["employeeId"],
+            )
+        )
+    return name[:120] if isinstance(name, str) and name else None
+
+
 def _has(actor: Actor, permission: str) -> bool:
     return permission in actor.permissions
 

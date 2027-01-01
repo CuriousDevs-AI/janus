@@ -117,7 +117,7 @@ export function HrCtcConfigView({ role, actorId }: { role: HrDemoRole; actorId: 
 
     <HrPanel title="CTC Calculator" description="Enter an annual CTC to see the monthly breakup under a salary template." actions={<div className="flex flex-wrap items-center gap-2">
       <select className={`${hrInputClass} w-auto`} value={tplId} onChange={(e) => setTplId(e.target.value)}>{defaultTemplates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
-      <Input type="number" min={100000} step={50000} value={ctcInput} onChange={(e) => setCtcInput(e.target.value)} className="h-9 w-40 rounded-none text-right" placeholder="Annual CTC" />
+      <Input type="number" min={100000} step={50000} aria-label="Annual CTC" value={ctcInput} onChange={(e) => setCtcInput(e.target.value)} className="h-9 w-40 rounded-none text-right" placeholder="Annual CTC" />
     </div>}>
       {annualCtc > 0 ? <HrTable headings={["Component", "Monthly", "Annual", ""]}>
         {result.rows.map((row) => <tr key={row.label} className={row.type === "subtotal" || row.type === "total" || row.type === "net" ? "bg-surface-2 font-semibold" : ""}>
@@ -149,7 +149,7 @@ export function HrCtcConfigView({ role, actorId }: { role: HrDemoRole; actorId: 
 
     {hr && active.length > 0 && <HrPanel title="Increment Simulator" description="Compare old and new CTC side by side. Select an employee and enter a hike percentage." actions={<div className="flex flex-wrap items-center gap-2">
       <select className={`${hrInputClass} w-auto`} value={hikeEmpId} onChange={(e) => setHikeEmpId(e.target.value)}>{active.map((e) => <option key={e.id} value={e.id}>{e.name} — {hrMoney(e.salaryMonthly * 12)}</option>)}</select>
-      <div className="flex items-center gap-1"><Input type="number" min={0} max={100} value={hikePct} onChange={(e) => setHikePct(e.target.value)} className="h-9 w-20 rounded-none text-right" /><span className="text-sm text-muted-foreground">% hike</span></div>
+      <div className="flex items-center gap-1"><Input type="number" min={0} max={100} aria-label="Hike in percent" value={hikePct} onChange={(e) => setHikePct(e.target.value)} className="h-9 w-20 rounded-none text-right" /><span className="text-sm text-muted-foreground">% hike</span></div>
     </div>}>
       {hikeEmp ? <div className="overflow-x-auto"><table className="w-full text-sm"><thead className="border-b border-border bg-surface-2"><tr><th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">Component</th><th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground">Old (Monthly)</th><th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground">New (Monthly)</th><th className="px-4 py-3 text-right text-xs font-medium text-muted-foreground">Diff</th></tr></thead>
         <tbody className="divide-y divide-border">{oldBreak.rows.map((old, i) => {

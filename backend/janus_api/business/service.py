@@ -95,7 +95,7 @@ async def get_setup(db: AsyncSession, tenant_id: int) -> schemas.SetupOut:
 async def update_setup(
     db: AsyncSession, tenant_id: int, user_id: int, data: schemas.SetupUpdate, ip: str
 ) -> schemas.SetupOut:
-    tenant = await db.get(Tenant, tenant_id, with_for_update=True)
+    tenant = await db.get(Tenant, tenant_id, with_for_update={"key_share": True})
     if tenant is None:
         raise ApiError("not_found", "Business not found.", 404)
     from janus_api.org.company import guard_identity

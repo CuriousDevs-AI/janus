@@ -105,7 +105,9 @@ def registration_changes(
 async def lock_tenant(db: AsyncSession, tenant_id: int) -> Tenant:
     """The company's row, locked, so two saves (or two new locations) happen one after another.
     The route has already checked the permission, including one given as extra access."""
-    tenant = await db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+    tenant = await db.scalar(
+        select(Tenant).where(Tenant.id == tenant_id).with_for_update(key_share=True)
+    )
     if tenant is None:
         raise ApiError("not_found", "Company not found.", 404)
     return tenant
@@ -178,7 +180,7 @@ class CompanyProfileUpdate(BaseModel):
     dateFormat: DateFormat | None = None
     defaultLanguage: NumberLocale | None = None
     # The whole registration as the form shows it; the same checks as the Portfolio's editor.
-    registration: portfolio.Registration | None = None
+    registration: portfolio.RegistrationIn | None = None
 
     @field_validator("timezone")
     @classmethod

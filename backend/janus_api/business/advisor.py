@@ -527,6 +527,23 @@ def findings(  # noqa: C901
                 ),
             )
         )
+    if company.people and company.people.lateJoinerTasks > 0:
+        waiting = company.people.lateJoinerTasks
+        out.append(
+            Finding(
+                id="late-joiner-tasks",
+                area="team",
+                severity="medium",
+                title="New joiners are waiting on tasks",
+                sees=f"{_plural(waiting, 'joiner task')} past the date and not done.",
+                matters="Someone who starts without a laptop, an account or their papers loses their"
+                " first days.",
+                action="Finish the late tasks in HR, Onboarding, or move their dates.",
+                href="/workspace/hr-people?view=onboarding&workspace=hr-people",
+                plan="No joiner task is past its date.",
+                measure=Measure(label="late joiner tasks", now=waiting, target=0, better="lower"),
+            )
+        )
     support = company.support
     if support and (support.urgent > 0 or support.olderThanWeek > 0):
         out.append(

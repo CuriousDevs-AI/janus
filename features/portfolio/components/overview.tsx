@@ -7,7 +7,7 @@ import { ArrowDown, ArrowRight, ArrowUp } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SectionCard } from "@/components/settings/section-ui";
-import { Kpi } from "@/features/portfolio/components/figures";
+import { Kpi, PhoneMoney } from "@/features/portfolio/components/figures";
 import { Delta, TickerRow } from "@/features/portfolio/components/market";
 import { TargetsCard } from "@/features/portfolio/components/targets";
 import { WeeklyEmail } from "@/features/portfolio/components/weekly-email";
@@ -25,7 +25,8 @@ const pct = (now: number, before: number) => before ? `${now >= before ? "+" : "
 export function Overview({ list, period }: { list: PortfolioCompany[]; owner: boolean; period: PortfolioPeriod }) {
   const [shown, setShown] = React.useState<NoticeItem | null>(null);
   const money = list.some((item) => item.books);
-  const work = workFor(list);
+  const { handlesMoney } = useRoles();
+  const work = workFor(list, handlesMoney);
   const urgent = work.filter((item) => item.priority === "high");
   const sum = (pick: (item: PortfolioCompany) => number) => list.reduce((acc, item) => acc + pick(item), 0);
   const group = groupBooks(list, "current");
@@ -116,7 +117,7 @@ function CompanyRows({ list, money, period }: { list: PortfolioCompany[]; money:
   return <div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm">
     <thead className="border-b border-border text-[11px] text-muted-foreground"><tr>{head("name", "Company", true)}{head("health", "Health")}{money ? <>{head("sales", "Sales")}{head("profit", "Profit")}{head("pastDue", "Past due")}</> : head("leads", "Leads in")}{head("pipeline", "Pipeline")}{head("win", "Win rate")}{head("filings", "Filings")}<th className="py-2 pl-3"><span className="sr-only">Open</span></th></tr></thead>
     <tbody>{rows.map((item) => { const filings = item.compliance.filter((due) => due.status === "overdue").length; return <tr key={item.id} onClick={(event) => { if (!(event.target as HTMLElement).closest("a,button")) open(item); }} className="cursor-pointer border-b border-border align-top transition-colors last:border-0 hover:bg-surface-2">
-      <td className="py-2.5 pr-3"><Link className="font-medium text-accent hover:underline" href={`/portfolio?view=companies&company=${item.id}`}>{item.name}</Link>{item.current && <span className="ml-1 text-xs text-muted-foreground">· open now</span>}</td>
+      <td className="py-2.5 pr-3"><Link className="font-medium text-accent hover:underline" href={`/portfolio?view=companies&company=${item.id}`}>{item.name}</Link>{item.current && <span className="ml-1 text-xs text-muted-foreground">· open now</span>}{money && item.books && <PhoneMoney profit={profitOf(item)} late={n(item.money?.overdue)} />}</td>
       <td className="px-3 py-2.5">{item.health ? <><Badge variant={healthTone[item.health.status]} title={item.health.reasons.join("\n") || undefined}>{healthName[item.health.status]}</Badge>{item.health.reasons[0] && <p className="mt-1 max-w-[260px] text-xs text-muted-foreground">{item.health.reasons[0]}{item.health.reasons.length > 1 ? ` (+${item.health.reasons.length - 1})` : ""}</p>}</> : "—"}</td>
       {money ? <>
         <td className="whitespace-nowrap px-3 py-2.5 tabular-nums">{!sells(item) ? <span className="text-xs text-muted-foreground">No sales · {businessName(item).toLowerCase()}</span> : item.books ? <>{inrExact(n(item.books.current.netSales))} <span className="text-xs text-muted-foreground" title="Change in sales to customers outside the group">{pct(outsideSales(item, "current"), outsideSales(item, "previous"))}</span>{n(item.intercompany?.sales) > 0 && <p className="text-[11px] text-muted-foreground">{inrExact(n(item.intercompany?.sales))} to your own companies</p>}</> : "—"}</td>

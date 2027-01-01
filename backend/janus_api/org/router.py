@@ -68,6 +68,11 @@ async def update_member(
     )
 
 
+@router.get("/members/{member_id}/work", response_model=schemas.MemberWork)
+async def member_work(member_id: Identifier, actor: MemberManager, db: Db) -> schemas.MemberWork:
+    return schemas.MemberWork(**await service.member_work(db, actor.session.tenant_id, member_id))
+
+
 @router.get("/roles", response_model=list[schemas.RoleOut])
 async def roles(actor: RoleReader, db: Db) -> list[schemas.RoleOut]:
     """Janus's built-in roles, then the company's own, with how many people hold each: for those

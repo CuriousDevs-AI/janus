@@ -5,12 +5,12 @@ Everything here is already recorded as it happens (members, invitations, teams).
 instead of ids ("Set Meera's role to Manager"), for its "What" column and CSV.
 """
 
-from typing import Any
+from collections.abc import Sequence
+from typing import Any, Protocol
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from janus_api.audit.models import AuditLog
 from janus_api.org.models import Invitation, Membership, Role, Team
 
 ACTIONS = (
@@ -25,6 +25,7 @@ ACTIONS = (
     "team.deleted",
     "team.member_added",
     "team.member_removed",
+    "portfolio.access_removed",
 )
 ROLE_WORDS = {
     "owner": "Owner",
@@ -59,7 +60,18 @@ def _id(details: dict[str, Any], key: str) -> int | None:
     return int(value) if isinstance(value, int | str) and str(value).isdigit() else None
 
 
-async def access_words(db: AsyncSession, tenant_id: int, rows: list[AuditLog]) -> dict[int, str]:
+class Row(Protocol):
+    """An audit row, or what the audit trail tells other modules of one (audit.overview.Event)."""
+
+    @property
+    def id(self) -> int: ...
+    @property
+    def action(self) -> str: ...
+    @property
+    def details(self) -> Any: ...
+
+
+async def access_words(db: AsyncSession, tenant_id: int, rows: Sequence[Row]) -> dict[int, str]:
     """The sentence for each access event among these audit rows, by audit row id."""
     from janus_api.auth.service import user_directory
 
@@ -112,7 +124,9 @@ async def access_words(db: AsyncSession, tenant_id: int, rows: list[AuditLog]) -
             case "membership.updated":
                 role = ROLE_WORDS.get(str(d.get("role", "")), str(d.get("role", "")))
                 text = (
-                    f"switched off {member(d)}"
+                    f"handed what {member(d)} had open to {member({'membership_id': taker})}"
+                    if (taker := d.get("handover_to"))
+                    else f"switched off {member(d)}"
                     if d.get("status") == "disabled"
                     else f"set {_whose(member(d))} role to {role}"
                 )
@@ -124,6 +138,8 @@ async def access_words(db: AsyncSession, tenant_id: int, rows: list[AuditLog]) -
                     if extra
                     else f"removed {_whose(member(d))} extra access"
                 )
+            case "portfolio.access_removed":
+                text = f"removed {_whose(member(d))} Portfolio access"
             case "team.created":
                 text = f"created {team(d)}"
             case "team.updated":

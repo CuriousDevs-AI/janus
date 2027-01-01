@@ -237,7 +237,7 @@ async def _set_active(
     request: Request,
 ) -> None:
     from janus_api.auth.service import account_is_active
-    from janus_api.org.service import ensure_other_owner
+    from janus_api.org.service import ensure_other_owner, tell_left_behind
 
     if active == (member.status == "active"):
         return
@@ -262,6 +262,7 @@ async def _set_active(
         except ApiError as error:
             raise ScimError(400, error.message, "mutability") from error
     member.status, member.suspended_at, member.suspended_by = "disabled", now(), None
+    await tell_left_behind(db, member, None)
     record(
         db,
         "membership.updated",
@@ -366,7 +367,7 @@ async def create_user(request: Request, tenant_id: Company, db: Db) -> JSONRespo
             " under Sign-in & security, or invite the person instead.",
             "invalidValue",
         )
-    await db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+    await db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update(key_share=True))
     user = await db.scalar(select(User).where(User.email == address))
     if user is not None and user.deleted_at is not None:
         raise ScimError(409, "This email belonged to a deleted Janus account.", "uniqueness")

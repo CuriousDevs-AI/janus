@@ -15,6 +15,7 @@ from janus_api.audit.service import customer_named
 
 @dataclass(frozen=True)
 class Event:
+    id: int
     action: str
     user_id: int | None
     at: datetime
@@ -30,7 +31,13 @@ async def recent(
     """The company's newest events of these kinds since a moment, newest first."""
     rows = (
         await db.execute(
-            select(AuditLog.action, AuditLog.user_id, AuditLog.created_at, AuditLog.details)
+            select(
+                AuditLog.id,
+                AuditLog.action,
+                AuditLog.user_id,
+                AuditLog.created_at,
+                AuditLog.details,
+            )
             .where(
                 AuditLog.tenant_id == tenant_id,
                 AuditLog.action.in_(actions),
@@ -42,11 +49,12 @@ async def recent(
     ).all()
     return [
         Event(
+            id=row_id,
             action=action,
             user_id=user,
             at=at,
             details=details or {},
             customer=customer_named(details),
         )
-        for action, user, at, details in rows
+        for row_id, action, user, at, details in rows
     ]

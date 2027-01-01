@@ -44,7 +44,7 @@ export interface PortfolioCompany {
   /** What happened in the chosen period to date, and in the same days of the period before. */
   period: { current: PortfolioPeriodFigures; previous: PortfolioPeriodFigures };
   /** The operating view, from each company's own records. Money fields are null where the role does not include money. */
-  people: { headcount: number; onLeaveToday: number; pendingLeave: number; pendingClaims: number; monthlyPayroll: string | null; claimsValue: string | null } | null;
+  people: { headcount: number; onLeaveToday: number; pendingLeave: number; pendingClaims: number; joining?: number; lateJoinerTasks?: number; monthlyPayroll: string | null; claimsValue: string | null } | null;
   stock: { items: number; belowReorder: number; expiringBatches: number; dispatchesInTransit: number; stockValue: string | null } | null;
   delivery: { activeProjects: number; lateProjects: number; overdueMilestones: number; overdueTasks: number; awaitingAcceptance: number; awaitingAcceptanceValue: string } | null;
   support: { open: number; urgent: number; escalated: number; olderThanWeek: number } | null;

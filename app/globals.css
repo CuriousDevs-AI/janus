@@ -328,3 +328,10 @@ body {
     box-shadow: none !important; border: none !important; background: white !important; }
   body { background: white !important; }
 }
+
+/* A box that scrolls sideways holds its own screen-reader text too: positioned text inside an
+   unpositioned scroller escapes it and makes the whole page scroll sideways on a phone. In the
+   base layer, so a sticky, fixed or absolute class on the same box still wins. */
+@layer base {
+  .overflow-x-auto, .overflow-auto { position: relative; }
+}

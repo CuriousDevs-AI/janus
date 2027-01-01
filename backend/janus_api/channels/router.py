@@ -30,7 +30,6 @@ from janus_api.crm.template_models import MessageTemplate
 
 Admin = Annotated[Actor, Depends(require("channels:manage"))]
 Writer = Annotated[Actor, Depends(require("templates:manage"))]
-Sender = Annotated[Actor, Depends(require("messages:send_marketing"))]
 Reader = Annotated[Actor, Depends(require("leads:read_own"))]
 
 router = APIRouter(prefix="/v1", tags=["channels"])

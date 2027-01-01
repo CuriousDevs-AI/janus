@@ -1,7 +1,7 @@
 "use client";
 import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { api, APIError, message } from "@/lib/api/client";
+import { accessEnded, api, APIError, message } from "@/lib/api/client";
 import type { Me } from "@/lib/api/types";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
@@ -73,6 +73,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const remembered = useSyncExternalStore(noSubscribe, cachedSession, () => null);
   const session = fetched ?? remembered;
   const [error, setError] = useState("");
+  // Their access to this company was ended while it was open.
+  const [ended, setEnded] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
@@ -108,6 +110,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           // The session expired: what the browser kept goes with it, but for work not sent yet.
           void leaveBrowser(true).finally(() => window.location.replace(signInFor(window.location.pathname + window.location.search)));
         }
+        else if (error instanceof APIError && error.code === "membership_inactive") setEnded(true);
         else {
           setError(message(error));
           if (!(error instanceof APIError) || (error.status > 0 && error.status < 500)) return;
@@ -129,6 +132,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener(sessionChanged, again);
     return () => window.removeEventListener(sessionChanged, again);
   }, []);
+  // Any request refused this way asks /me once more, so a mistaken answer never shuts anyone out.
+  useEffect(() => {
+    if (ended) return;
+    let asked = false;
+    const again = () => { if (!asked) { asked = true; setAttempt((value) => value + 1); } };
+    window.addEventListener(accessEnded, again);
+    return () => window.removeEventListener(accessEnded, again);
+  }, [ended, attempt]);
   // Dates, money and numbers follow the company's profile. Set before the app below renders, so
   // the first paint already writes them the company's way; a new session re-renders everything.
   if (session) setFormatSettings({ locale: session.tenant.locale, timeZone: session.tenant.timezone, currency: session.tenant.currency, dateFormat: session.tenant.dateFormat });
@@ -136,6 +147,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const tenantId = session?.tenant.id ?? null;
   const owner = session && ownerOf(session);
   useEffect(() => (tenantId && owner ? watchSession(tenantId, owner) : undefined), [tenantId, owner]);
+  if (ended) return <AccessEnded company={session?.tenant.name} others={session?.tenants.some((item) => item.id !== session.tenant.id && item.status === "active") ?? false} />;
   if (!session)
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center gap-4 text-sm">
@@ -164,6 +176,24 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       {/* A change to the company's date or number style redraws the app once, in the new style. */}
       <Fragment key={formatKey}>{children}</Fragment>
     </SessionContext.Provider>
+  );
+}
+
+/** One plain page when the company ended this person's access, in place of a screen of errors. */
+function AccessEnded({ company, others }: { company?: string; others: boolean }) {
+  const signOut = useSignOut();
+  return (
+    <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-10">
+      <div className="flex w-full max-w-md flex-col gap-4">
+        <CuriousdevsLogo className="size-12 text-accent" />
+        <h1 className="text-xl font-semibold tracking-tight">You no longer have access to {company ?? "this company"}</h1>
+        <p className="text-sm text-muted-foreground">
+          An administrator switched off your access. Your work stays with the company. If this is a mistake, ask the Owner or an administrator to switch it on again.
+          {others ? " Your other companies are not affected: sign in again to open them." : ""}
+        </p>
+        <div><Button onClick={() => void signOut()}>{others ? "Sign in again" : "Sign out"}</Button></div>
+      </div>
+    </div>
   );
 }
 

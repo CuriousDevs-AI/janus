@@ -124,12 +124,12 @@ function ByCompany({ list, period }: { list: WithMoney[]; period: PortfolioPerio
   </>;
 }
 
-type RegisterInvoice = { id: string; number: string; customer: string; customer_company: string; invoice_date: string; due_date: string; total_paise: number; due_paise: number; opening: boolean };
-type RegisterBill = { id: string; number: string; vendor: string; vendor_bill_no: string; bill_date: string; due_date: string; amount_paise: number; due_paise: number; opening: boolean };
+type RegisterInvoice = { id: string; number: string; customer: string; customer_company: string; invoice_date: string; due_date: string; taxable_paise: number; total_paise: number; paid_paise: number; credited_paise: number; due_paise: number; opening: boolean };
+type RegisterBill = { id: string; number: string; vendor: string; vendor_bill_no: string; bill_date: string; due_date: string; amount_paise: number; gst_paise: number; paid_paise: number; due_paise: number; opening: boolean };
 const REGISTER_PAGE = 50;
 const rupees = (paise: number) => formatMoney(paise / 100);
 
-/** A company's invoices or bills, newest first, so a figure above can be traced to its documents.
+/** A company's invoices or bills, last recorded first, so a figure above can be traced to its documents.
  * Read only: anyone who sees the company's money may read them; changes stay in its Finance. */
 function Registers({ companyId }: { companyId: string }) {
   const [kind, setKind] = React.useState<"invoices" | "bills">("invoices");
@@ -143,20 +143,24 @@ function Registers({ companyId }: { companyId: string }) {
     <div className="mb-2 flex flex-wrap items-center gap-2">
       <Button size="sm" variant={kind === "invoices" ? "default" : "outline"} aria-pressed={kind === "invoices"} onClick={() => show("invoices")}>Invoices</Button>
       <Button size="sm" variant={kind === "bills" ? "default" : "outline"} aria-pressed={kind === "bills"} onClick={() => show("bills")}>Bills</Button>
-      <span className="text-muted-foreground">Newest first, with what is still owed. Read only.</span>
+      <span className="text-muted-foreground">Last recorded first, with GST, payments and what is still owed. Read only.</span>
     </div>
     {page.error ? <p className="text-danger">{page.error}</p>
       : !page.data ? <p className="text-muted-foreground" role="status">Loading {kind}…</p>
       : rows.length === 0 ? <p className="text-muted-foreground">{cursors.length ? `No older ${kind}.` : `No ${kind} yet.`}</p>
-      : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left tabular-nums">
-        <thead><tr className="text-muted-foreground"><th className="py-1 pr-2 font-normal">Number</th><th className="pr-2 font-normal">{kind === "invoices" ? "Customer" : "Supplier"}</th><th className="pr-2 font-normal">Dated</th><th className="pr-2 font-normal">Due</th><th className="pr-2 text-right font-normal">{kind === "invoices" ? "Total" : "Amount"}</th><th className="text-right font-normal">Still owed</th></tr></thead>
+      : <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left tabular-nums">
+        <thead><tr className="text-muted-foreground"><th className="py-1 pr-2 font-normal">Number</th><th className="pr-2 font-normal">{kind === "invoices" ? "Customer" : "Supplier"}</th><th className="pr-2 font-normal">Dated</th><th className="pr-2 font-normal">Due</th><th className="pr-2 text-right font-normal">Before GST</th><th className="pr-2 text-right font-normal">GST</th><th className="pr-2 text-right font-normal">Total</th>{kind === "invoices" && <th className="pr-2 text-right font-normal">Credit notes</th>}<th className="pr-2 text-right font-normal">Paid</th><th className="text-right font-normal">Still owed</th></tr></thead>
         <tbody>{rows.map((row) => <tr key={row.id} className="border-t border-border">
           <td className="py-1 pr-2 font-medium">{row.number}{row.opening && <span className="ml-1 text-muted-foreground">(opening balance)</span>}</td>
           <td className="pr-2">{party(row)}</td>
           <td className="pr-2">{day("vendor" in row ? row.bill_date : row.invoice_date)}</td>
           <td className="pr-2">{day(row.due_date)}</td>
+          <td className="pr-2 text-right">{rupees("vendor" in row ? row.amount_paise - row.gst_paise : row.taxable_paise)}</td>
+          <td className="pr-2 text-right">{rupees("vendor" in row ? row.gst_paise : row.total_paise - row.taxable_paise)}</td>
           <td className="pr-2 text-right">{rupees("vendor" in row ? row.amount_paise : row.total_paise)}</td>
-          <td className="text-right">{row.due_paise > 0 ? rupees(row.due_paise) : "Paid"}</td>
+          {!("vendor" in row) && <td className="pr-2 text-right">{row.credited_paise ? `−${rupees(row.credited_paise)}` : "—"}</td>}
+          <td className="pr-2 text-right">{row.paid_paise ? rupees(row.paid_paise) : "—"}</td>
+          <td className="text-right">{row.due_paise > 0 ? rupees(row.due_paise) : !("vendor" in row) && row.credited_paise >= row.total_paise ? "Credited" : "Paid"}</td>
         </tr>)}</tbody>
       </table></div>}
     {(cursors.length > 0 || rows.length === REGISTER_PAGE) && <div className="mt-2 flex gap-2">

@@ -196,8 +196,10 @@ async def assign(
     keyword: str = "",
     lead: Lead | None = None,
     new_lead: bool = False,
+    tell: bool = True,
 ) -> None:
-    """Gives the chat to someone (or to the queue) and says so in the timeline."""
+    """Gives the chat to someone (or to the queue) and says so in the timeline. `tell` off: the
+    caller tells them itself, once for many chats."""
     before = thread.assigned_user_id
     thread.assigned_user_id = user_id
     if user_id is not None:
@@ -226,7 +228,7 @@ async def assign(
     # just created goes to whoever the chat went to.
     if lead is not None and user_id is not None and (lead.owner_id is None or new_lead):
         lead.owner_id = user_id
-    if user_id is not None and user_id != actor_id and user_id != before:
+    if tell and user_id is not None and user_id != actor_id and user_id != before:
         notify(
             thread.tenant_id,
             [user_id],

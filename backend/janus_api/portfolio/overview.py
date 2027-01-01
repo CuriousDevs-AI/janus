@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.portfolio.compliance import plan as compliance
 from janus_api.portfolio.models import CompanyRegistration, ComplianceProfile
-from janus_api.portfolio.schemas import BusinessModel, CompliancePlan, Registration
+from janus_api.portfolio.schemas import BusinessModel, CompliancePlan, Registration, RegistrationIn
 
 if TYPE_CHECKING:
     from janus_api.auth.service import Actor
@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 __all__ = [
     "BusinessModel",
     "Registration",
+    "RegistrationIn",
     "Seller",
     "chat_as_read",
     "filing_gaps",

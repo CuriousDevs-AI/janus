@@ -69,7 +69,7 @@ export function TickerRow({ list, money }: { list: PortfolioCompany[]; money: bo
     {list.map((item) => {
       // A company that does not sell (a holding company, one not trading yet) shows its cash, not a flat ₹0 line.
       if (!sells(item)) return <Link key={item.id} role="listitem" href={`/portfolio?view=companies&company=${item.id}`} className="flex flex-col justify-center rounded-xl border border-border bg-surface p-3 transition-colors hover:bg-surface-2">
-        <p className="truncate text-xs font-semibold" title={item.name}>{item.name}</p>
+        <p className="text-xs font-semibold [overflow-wrap:anywhere]">{item.name}</p>
         <p className="mt-1 text-lg font-semibold tabular-nums">{item.cash?.total != null ? inr(n(item.cash.total)) : "No sales"}</p>
         <p className="text-xs text-muted-foreground">{item.cash?.total != null ? `Cash in the bank · ${businessName(item).toLowerCase()}` : businessName(item)}</p>
       </Link>;
@@ -79,7 +79,7 @@ export function TickerRow({ list, money }: { list: PortfolioCompany[]; money: bo
       const internal = money ? n(item.intercompany?.sales) : 0;
       return <Link key={item.id} role="listitem" href={`/portfolio?view=companies&company=${item.id}`} className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface p-3 transition-[background-color,border-color] hover:border-accent-border hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
         <div className="min-w-0">
-          <p className="truncate text-xs font-semibold" title={item.name}>{item.name}</p>
+          <p className="text-xs font-semibold [overflow-wrap:anywhere]">{item.name}</p>
           <p className="mt-1 text-lg font-semibold tabular-nums">{money ? inr(now) : `${now} leads`}</p>
           {money ? <Delta now={outsideSales(item, "current")} before={outsideSales(item, "previous")} format={inr} compact /> : <Delta now={now} before={before} format={String} compact />}
           {internal > 0 && <p className="text-[11px] text-muted-foreground">{inr(internal)} to your own companies</p>}

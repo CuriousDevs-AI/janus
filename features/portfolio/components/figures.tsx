@@ -1,6 +1,7 @@
 import type * as React from "react";
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
+import { inr } from "@/features/portfolio/lib/format";
 
 /** The two ways the Portfolio shows a number: a tile, and bars side by side for each company. */
 
@@ -18,6 +19,11 @@ export function Kpi({ label, value, detail, delta, href, onSelect, active = fals
   if (href) return <Link href={href} className={`${tile} ${live}`}>{body}</Link>;
   if (onSelect) return <button type="button" aria-pressed={active} onClick={onSelect} className={`${tile} ${live} ${active ? "border-accent bg-accent-muted ring-1 ring-accent" : ""}`}>{body}</button>;
   return <div className={tile}>{body}</div>;
+}
+
+/** Profit and money past due under a company's name on a phone, where their columns are off the screen. */
+export function PhoneMoney({ profit, late }: { profit: number; late: number }) {
+  return <p className="mt-0.5 text-xs text-muted-foreground sm:hidden">Profit <span className={`whitespace-nowrap tabular-nums ${profit < 0 ? "text-danger" : ""}`}>{inr(profit)}</span> · Past due <span className={`whitespace-nowrap tabular-nums ${late ? "text-danger" : ""}`}>{inr(late)}</span></p>;
 }
 
 /** Categorical colours in a fixed order, checked for colour-blind separation. A company keeps its

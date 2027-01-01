@@ -77,6 +77,9 @@ async def test_a_requisition_is_raised_approved_and_ordered_once(
     assert approved.json()["decided_by"] == "Owner" or approved.json()["decided_by"]
     twice = await client.post("/v1/operations/requisitions/req-1/approve", headers=second)
     assert twice.status_code == 409
+    # Whoever raised it is told, with the page it is on.
+    bell = (await client.get("/v1/notifications", headers=owner.headers)).text
+    assert f"{body['number']} was approved by" in bell and "view=procurement" in bell
 
     ordered = await client.post(
         "/v1/operations/requisitions/req-1/order",

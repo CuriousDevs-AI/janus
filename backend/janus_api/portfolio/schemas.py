@@ -1,8 +1,9 @@
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, BeforeValidator, EmailStr, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, BeforeValidator, EmailStr, Field, StringConstraints
 
 from janus_api.core.reports import Report
 
@@ -131,6 +132,8 @@ class People(BaseModel):
     onLeaveToday: int
     pendingLeave: int
     pendingClaims: int
+    joining: int = 0
+    lateJoinerTasks: int = 0
     # None where the person's role does not include money.
     monthlyPayroll: str | None
     claimsValue: str | None
@@ -307,6 +310,22 @@ class Registration(BaseModel):
     instagram: Text = Field(default=None, max_length=200)
     facebook: Text = Field(default=None, max_length=200)
     directors: list[Director] = Field(default_factory=list, max_length=30)
+
+
+# "example.in", "https://www.example.in/about": a domain with a dot, with or without https.
+_WEBSITE = re.compile(
+    r"^(https?://)?([a-z0-9-]+\.)+[a-z0-9-]{2,}(:\d+)?([/?#]\S*)?$", re.IGNORECASE
+)
+
+
+def _real_website(value: Registration) -> Registration:
+    if value.website and not _WEBSITE.match(value.website):
+        raise ValueError("Enter the website's address, such as https://example.in.")
+    return value
+
+
+# A registration as a form sends it. What is already saved is read without this check.
+RegistrationIn = Annotated[Registration, AfterValidator(_real_website)]
 
 
 class ComplianceGap(BaseModel):

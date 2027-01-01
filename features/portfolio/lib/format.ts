@@ -46,8 +46,8 @@ export function change(current: number, previous: number) {
   if (previous === 0) return current === 0 ? "Same as before" : current > 0 ? "New this period" : "None in the same days before";
   const raw = Math.round(((current - previous) / previous) * 100);
   if (raw === 0) return "Same as before";
-  const percent = Math.max(-999, Math.min(999, raw));
-  return `${percent > 0 ? "+" : ""}${percent}${Math.abs(raw) > 999 ? "+" : ""}% on the same days before`;
+  // The whole figure, as the arrow and the table beside it show it.
+  return `${raw > 0 ? "+" : ""}${raw}% on the same days before`;
 }
 
 export const severityTone = { high: "danger", medium: "warning", low: "neutral" } as const;

@@ -123,7 +123,7 @@ export default function ForecastPage() {
         description={`Pipeline forecast for ${periodLabel(period)}`}
         actions={
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="secondary" onClick={() => { forecast.reload(); reps.reload(); targets.reload(); }}>
+            <Button size="sm" variant="secondary" aria-label="Refresh" onClick={() => { forecast.reload(); reps.reload(); targets.reload(); }}>
               <RefreshCw className="size-3.5" />
             </Button>
             {canManage && (
@@ -136,11 +136,11 @@ export default function ForecastPage() {
       />
 
       <div className="flex items-center justify-center gap-4 border-b border-border px-6 pb-4">
-        <Button size="sm" variant="ghost" onClick={() => setPeriod(shiftPeriod(period, -1))}>
+        <Button size="sm" variant="ghost" aria-label="Previous period" onClick={() => setPeriod(shiftPeriod(period, -1))}>
           <ChevronLeft className="size-4" />
         </Button>
         <span className="text-sm font-semibold">{periodLabel(period)}</span>
-        <Button size="sm" variant="ghost" onClick={() => setPeriod(shiftPeriod(period, 1))}>
+        <Button size="sm" variant="ghost" aria-label="Next period" onClick={() => setPeriod(shiftPeriod(period, 1))}>
           <ChevronRight className="size-4" />
         </Button>
       </div>

@@ -96,7 +96,7 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
   const pipelineActive = screening + interview + offer;
 
   // --- Location & type breakdown ---
-  const locations = [...people.reduce((m, e) => m.set(e.location || e.branch, (m.get(e.location || e.branch) ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]);
+  const locations = [...people.reduce((m, e) => m.set(e.location || e.branch || "Not recorded", (m.get(e.location || e.branch || "Not recorded") ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]);
   const locMax = Math.max(1, ...locations.map((l) => l[1]));
   const empTypes = { full_time: 0, part_time: 0, contract: 0 };
   people.forEach((e) => { empTypes[e.employmentType] = (empTypes[e.employmentType] ?? 0) + 1; });
@@ -134,8 +134,8 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
   return <div className="space-y-5">
     <HrStats items={[{ label: "Headcount", value: people.length, hint: `${joined} joined this quarter` }, { label: "Attendance, last 30 days", value: pct(recent.filter((item) => item.status !== "absent").length, recent.length), hint: recent.length ? `${recent.length} records` : "No attendance records yet" }, ...(showPay ? [{ label: "Monthly payroll", value: hrMoney(payroll), hint: "Full monthly pay, before deductions" }] : []), { label: "Open candidates", value: candidates.filter((item) => !["accepted", "rejected"].includes(item.stage)).length, hint: "Screening to offer" }, { label: "Onboarding now", value: onboarding.length, hint: onboarding.length ? `${Math.round(onboarding.reduce((sum, item) => sum + item.onboardingPercent, 0) / onboarding.length)}% average progress` : "Nobody onboarding" }, { label: "Exits", value: `${openExits} open`, hint: `${doneExits} completed` }]} />
 
-    <div role="tablist" aria-label="Reports" className="flex w-fit gap-1 border border-border bg-surface-2 p-1">
-      {tabs.map(([key, label]) => <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key as typeof tab)} className={`px-5 py-2 text-sm ${tab === key ? "bg-accent text-white" : "text-muted-foreground"}`}>{label}</button>)}
+    <div role="tablist" aria-label="Reports" className="flex w-fit max-w-full gap-1 overflow-x-auto border border-border bg-surface-2 p-1">
+      {tabs.map(([key, label]) => <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key as typeof tab)} className={`shrink-0 px-5 py-2 text-sm ${tab === key ? "bg-accent text-white" : "text-muted-foreground"}`}>{label}</button>)}
     </div>
 
     {tab === "overview" && <>

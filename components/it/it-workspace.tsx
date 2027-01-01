@@ -13,6 +13,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import { useSession } from "@/components/auth/session-provider";
 import { usePeople } from "@/lib/hr/people-directory";
 import { completeITChange, decideITChange, requestITChange, syncITChanges } from "@/lib/it/it-records";
@@ -601,6 +603,8 @@ function AssetsView() {
   const [draft, setDraft] = React.useState<{ name: string; kind: (typeof ASSET_KINDS)[number]; serial: string; purchaseDate: string; cost: string; location: string }>({ name: "", kind: "Laptop", serial: "", purchaseDate: TODAY, cost: "0", location: "Head office" });
   const [picks, setPicks] = React.useState<Record<string, string>>({});
   const [leaver, setLeaver] = React.useState("");
+  const [retiring, setRetiring] = React.useState<(typeof assets)[number] | null>(null);
+  const [why, setWhy] = React.useState("");
   const params = useSearchParams();
   type Show = "all" | "assigned" | "in stock" | "retired";
   const [show, setShow] = React.useState<Show>(() => { const asked = params.get("status"); return asked === "assigned" || asked === "in stock" || asked === "retired" ? asked : "all"; });
@@ -688,7 +692,7 @@ function AssetsView() {
                       <option value="">Assign to…</option>
                       {names.map((n) => <option key={n} value={n}>{n}</option>)}
                     </select>
-                    <Button size="sm" variant="ghost" onClick={() => run(retireAsset(a.id, me), `${a.name} retired`)}>Retire</Button>
+                    <Button size="sm" variant="ghost" onClick={() => { setWhy(""); setRetiring(a); }}>Retire</Button>
                   </>
                 ) : null}
               </span>
@@ -707,6 +711,16 @@ function AssetsView() {
           <Button size="sm" disabled={!leaver} onClick={() => { if (run(offboard(leaver, me), `${leaver} offboarded`)) setLeaver(""); }}>Offboard</Button>
         </CardContent>
       </Card>
+      <Dialog open={retiring !== null} onOpenChange={(open) => !open && setRetiring(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Retire {retiring?.name}?</DialogTitle><DialogDescription>{retiring?.serial} leaves the stock and cannot be given to anyone again. It stays on record, and the reason goes in the IT log.</DialogDescription></DialogHeader>
+          <form className="flex flex-col gap-1.5" onSubmit={(e) => { e.preventDefault(); if (retiring && run(retireAsset(retiring.id, why, me), `${retiring.name} retired`)) setRetiring(null); }}>
+            <Label htmlFor="retire-why">Why</Label>
+            <Input id="retire-why" autoFocus value={why} maxLength={200} placeholder="e.g. Screen broken, not worth repairing" onChange={(e) => setWhy(e.target.value)} />
+            <DialogFooter><Button type="button" variant="secondary" onClick={() => setRetiring(null)}>Cancel</Button><Button type="submit" disabled={why.trim().length < 3}>Retire asset</Button></DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

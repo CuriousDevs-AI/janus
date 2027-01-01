@@ -283,3 +283,19 @@ async def test_a_registration_change_is_audited_with_what_it_was_and_became(
     assert "AAPFU0939F" not in str(said)
     assert back["State"] == "Gujarat → Punjab" and back["PAN"] == "ending 939F → none"
     assert back["What changed"] == ("city, entity type, pan, registered address, state, website")
+
+
+async def test_a_website_must_be_an_address(client: httpx.AsyncClient, mailbox: Mailbox) -> None:
+    owner = await signup(client, mailbox)
+    url = "/v1/organization/profile"
+    for website in ("not a website %%%", "example"):
+        refused = await client.patch(
+            url, headers=owner.headers, json={"registration": {"website": website}}
+        )
+        assert refused.status_code == 422
+        assert "website's address" in refused.json()["error"]["message"]
+    for website in ("example.in", "https://www.example.in/about", None):
+        saved = await client.patch(
+            url, headers=owner.headers, json={"registration": {"website": website}}
+        )
+        assert saved.status_code == 200, saved.text

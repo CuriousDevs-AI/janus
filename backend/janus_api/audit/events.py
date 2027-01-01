@@ -285,6 +285,27 @@ HR_STEPS = {
     "clarification_requested": "Asked a question on",
     "clarification_answered": "Answered a question on",
 }
+# An HR record changed or deleted, by kind; a kind not named here reads "an HR record".
+HR_RECORDS = {
+    "employee": "the employee record",
+    "document": "a document",
+    "document_extra": "a document",
+    "onboarding": "a joining task",
+    "onboarding_note": "a joining note",
+    "attendance": "an attendance record",
+    "regularisation": "an attendance correction",
+    "letter": "a letter request",
+    "review": "a review",
+    "leave": "the leave",
+    "expense": "an expense claim",
+    "expense_evidence": "an expense claim",
+    "leave_adjustment": "a leave balance",
+    "exit": "the exit record",
+    "career": "a career change",
+    "candidate": "the candidate record",
+    "candidate_detail": "the candidate record",
+    "payroll_issue": "a payroll issue",
+}
 SSO_PROVIDERS = {"google": "Google", "microsoft": "Microsoft", "okta": "Okta"}
 
 
@@ -298,6 +319,10 @@ def _said(row: AuditLog) -> str | None:
             step = str(d.get("step", ""))
             verb = HR_STEPS.get(step) or f"{step.replace('_', ' ').capitalize()}:"
             return f"{verb} {d['record']}"
+        case "hr.record_saved" | "hr.record_deleted" if d.get("person"):
+            verb = "Changed" if row.action == "hr.record_saved" else "Deleted"
+            thing = HR_RECORDS.get(str(d.get("kind", "")), "an HR record")
+            return f"{verb} {thing} of {d['person']}"
         case "privacy.request_updated" if reference and d.get("changes"):
             return f"Changed privacy request {reference}: {d['changes']}"
         case "privacy.export_downloaded" if reference:

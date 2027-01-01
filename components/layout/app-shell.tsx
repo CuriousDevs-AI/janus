@@ -12,7 +12,6 @@ import { CommandPalette } from "@/components/layout/command-palette";
 import { MobileSidebar } from "@/components/layout/mobile-sidebar";
 import { usePathname, useRouter } from "next/navigation";
 import { WorkspaceProvider, useWorkspace } from "@/components/layout/workspace-context";
-import { homeForPermissions, mayOpenWorkspace } from "@/lib/access";
 import { VoiceCallProvider, useVoiceCall } from "@/components/team/voice-call";
 import { AnnouncementWatcher } from "@/components/team/team-posts";
 import { useAutoAway, useCallStatus, useStatusExpiry } from "@/lib/hooks/use-auto-status";
@@ -20,7 +19,8 @@ import { useProfileStore } from "@/lib/stores/profile-store";
 import { loadAndApplyAppearance } from "@/lib/appearance";
 import { PwaRuntime } from "@/components/pwa/pwa-runtime";
 import { PendingCallUploads } from "@/components/calls/call-recorder";
-import { BusinessRefused } from "@/components/business/business-refused";
+import { BusinessRefused, WorkspaceRefused } from "@/components/business/business-refused";
+import { getWorkspaceDefinition } from "@/lib/workspace-config";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
@@ -39,18 +39,10 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   const [sending, setSending] = React.useState(false);
   const pathname = usePathname();
   const router = useRouter();
-  const allowed = true;
-  const { workspaceId, businessRefused } = useWorkspace();
+  const { workspaceId, businessRefused, workspaceRefused } = useWorkspace();
   React.useEffect(() => { loadAndApplyAppearance(workspaceId); }, [workspaceId]);
-  // A workspace the role cannot open sends the person to the workspace they work in, rather than
-  // showing its menu with nothing behind it; a Business Management page says why instead
-  // (businessRefused, in their own menus). "/" only picks the start page (app/(app)/page.tsx),
-  // so it is never sent away from here.
-  const isPersonalPage = pathname === "/" || pathname === "/account" || pathname.startsWith("/account/");
-  const blocked = !isPersonalPage && workspaceId !== "portfolio" && !mayOpenWorkspace(workspaceId, session.permissions);
-  React.useEffect(() => {
-    if (blocked) router.replace(homeForPermissions(session.permissions));
-  }, [blocked, router, session.permissions]);
+  // A workspace or a Business Management page the role cannot open says why, in the person's own
+  // menus (workspace-context), rather than sending them away unexplained.
   // An Owner whose account has not chosen a plan chooses one first, then goes on where they were.
   const [needsPlan, setNeedsPlan] = React.useState(false);
   const [setupDone, setSetupDone] = React.useState<boolean | null>(null);
@@ -89,13 +81,15 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
   if (pathname === "/choose-plan") return <main className="h-dvh overflow-y-auto">{children}</main>;
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-background">
+      {/* The first stop for a keyboard: past the menu, to the page. */}
+      <a href="#page" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[60] focus:border focus:border-border-strong focus:bg-surface focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:shadow-lg">Skip to content</a>
       <Sidebar />
       <MobileSidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar />
         {/* relative: hidden controls inside (a file picker's sr-only input) stay in the scrolling
             area instead of stretching the whole page below the screen. */}
-        <main className="app-main relative flex-1 overflow-y-scroll">
+        <main id="page" tabIndex={-1} className="app-main relative flex-1 overflow-y-scroll outline-none">
           {session.tenant.sandbox && (
             <div role="status" className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning px-4 py-2 text-sm font-medium text-black sm:px-6">
               <span>Sandbox: a copy for trying things out. Nothing is sent to customers from here: emails, WhatsApp messages and webhooks stop.</span>
@@ -139,7 +133,7 @@ function AppShellContent({ children }: { children: React.ReactNode }) {
               </div>
             </div>
           )}
-          {businessRefused ? <BusinessRefused /> : allowed && !blocked ? <div key={pathname} style={{ animation: "var(--animate-slide-in)" }}>{children}</div> : <div className="p-8 text-sm text-muted-foreground" role="status">You do not have access to this page. Taking you to your home…</div>}
+          {businessRefused ? <BusinessRefused /> : workspaceRefused ? <WorkspaceRefused name={getWorkspaceDefinition(workspaceRefused).name} /> : <div key={pathname} style={{ animation: "var(--animate-slide-in)" }}>{children}</div>}
         </main>
       </div>
       <CommandPalette />

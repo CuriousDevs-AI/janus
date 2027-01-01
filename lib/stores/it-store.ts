@@ -107,7 +107,7 @@ interface ITState {
   addAsset: (input: Omit<Asset, "id" | "status" | "assignedTo" | "maintenanceLog">, by: string) => string | null;
   assignAsset: (id: string, person: string, by: string) => string | null;
   returnAsset: (id: string, by: string) => string | null;
-  retireAsset: (id: string, by: string) => string | null;
+  retireAsset: (id: string, reason: string, by: string) => string | null;
   grantAccess: (input: { system: string; person: string; level: AccessGrant["level"] }, by: string) => string | null;
   removeAccess: (id: string, by: string) => string | null;
   offboard: (person: string, by: string) => string | null;
@@ -314,13 +314,14 @@ export const useITStore = create<ITState>()(
           }));
           return null;
         },
-        retireAsset: (id, by) => {
+        retireAsset: (id, reason, by) => {
           const asset = get().assets.find((a) => a.id === id);
           if (!asset) return "Asset not found.";
           if (asset.assignedTo) return `Return ${asset.name} from ${asset.assignedTo} before retiring it.`;
+          if (reason.trim().length < 3) return "Say why it is being retired.";
           set((state) => ({
             assets: state.assets.map((a) => a.id === id ? { ...a, status: "retired" } : a),
-            log: [record(by, `Retired ${asset.name}`), ...state.log],
+            log: [record(by, `Retired ${asset.name} (${asset.serial}): ${reason.trim()}`), ...state.log],
           }));
           return null;
         },

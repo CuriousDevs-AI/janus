@@ -30,6 +30,10 @@ class People:
     pending_claims: int
     monthly_payroll: Decimal
     claims_value: Decimal
+    # On the employee list, starting on a later day: not headcount yet.
+    joining: int = 0
+    # Joiner tasks past their date and not done, for people still on the list.
+    late_joiner_tasks: int = 0
 
 
 def _of_listed(tenant_id: int) -> ColumnElement[bool]:
@@ -52,31 +56,42 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
     joining = HrRecord.data["joiningDate"].astext
     today_text = today.isoformat()
     employees = and_(HrRecord.tenant_id == tenant_id, HrRecord.kind == "employee")
-    active = and_(
-        employees,
-        or_(field.is_(None), field != "archived"),
-        or_(joining.is_(None), joining <= today_text),
-    )
+    started = or_(joining.is_(None), joining <= today_text)
     of_listed = _of_listed(tenant_id)
-    headcount, payroll = (
+    salary = cast(HrRecord.data["salaryMonthly"].astext, Numeric)
+    headcount, joiners, payroll = (
         await db.execute(
             select(
-                func.count(HrRecord.id),
-                func.coalesce(func.sum(cast(HrRecord.data["salaryMonthly"].astext, Numeric)), 0),
-            ).where(active)
+                func.count(HrRecord.id).filter(started),
+                func.count(HrRecord.id).filter(joining > today_text),
+                func.coalesce(func.sum(salary).filter(started), 0),
+            ).where(employees, or_(field.is_(None), field != "archived"))
         )
     ).one()
-    leave = and_(HrRecord.tenant_id == tenant_id, HrRecord.kind == "leave", of_listed)
-    pending_leave, on_leave = (
+    leave = HrRecord.kind == "leave"
+    due = HrRecord.data["dueAt"].astext
+    # Leave and joiner tasks in one read: both count only for people on the list.
+    pending_leave, on_leave, late_tasks = (
         await db.execute(
             select(
-                func.count(HrRecord.id).filter(field.in_(PENDING_LEAVE)),
+                func.count(HrRecord.id).filter(leave, field.in_(PENDING_LEAVE)),
                 func.count(HrRecord.id).filter(
+                    leave,
                     field == "approved",
                     HrRecord.data["from"].astext <= today_text,
                     HrRecord.data["to"].astext >= today_text,
                 ),
-            ).where(leave)
+                func.count(HrRecord.id).filter(
+                    HrRecord.kind == "onboarding",
+                    or_(field.is_(None), field != "done"),
+                    due != "",
+                    due < today_text,
+                ),
+            ).where(
+                HrRecord.tenant_id == tenant_id,
+                HrRecord.kind.in_(("leave", "onboarding")),
+                of_listed,
+            )
         )
     ).one()
     claims = and_(
@@ -94,6 +109,8 @@ async def people(db: AsyncSession, tenant_id: int, today: date) -> People:
         )
     ).one()
     return People(
+        joining=int(joiners or 0),
+        late_joiner_tasks=int(late_tasks or 0),
         headcount=int(headcount or 0),
         on_leave_today=int(on_leave or 0),
         pending_leave=int(pending_leave or 0),

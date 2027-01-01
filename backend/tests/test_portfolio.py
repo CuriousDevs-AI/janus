@@ -882,6 +882,8 @@ async def test_the_operating_view_attention_and_health(
         "headcount": 2,
         "onLeaveToday": 1,
         "pendingLeave": 1,
+        "joining": 0,
+        "lateJoinerTasks": 0,
         "pendingClaims": 0,
         "monthlyPayroll": "80000.00",
         "claimsValue": "0.00",
@@ -1210,10 +1212,23 @@ async def test_activity_across_companies_leaves_money_out_for_an_analyst(
     assert shared.status_code == 200, shared.text
     analyst = await _join(client, mailbox, "analyst@example.com")
     view = (await client.get("/v1/portfolio/activity", headers=analyst)).json()
+    # Someone who manages people reads who was invited; an analyst only that someone was.
+    assert any(item["text"] == "invited someone" for item in view["items"])
+    seen = (await client.get("/v1/portfolio/activity", headers=owner.headers)).json()
+    assert any(item["text"] == "invited analyst@example.com as Read-only" for item in seen["items"])
     areas = {item["area"] for item in view["items"]}
     assert "Sales" in areas and "Finance" not in areas
     assert {item["company"] for item in view["items"]} == {"Mumbai Traders"}
     assert all(item["amount"] is None and item["detail"] is None for item in view["items"])
+    removed = await client.post(
+        "/v1/portfolio/access/remove",
+        headers=owner.headers,
+        json={"email": "analyst@example.com"},
+    )
+    assert removed.status_code == 200, removed.text
+    seen = (await client.get("/v1/portfolio/activity", headers=owner.headers)).json()
+    told = [item["text"] for item in seen["items"] if "Portfolio access" in item["text"]]
+    assert told and "someone" not in told[0]
 
 
 def test_month_spans_end_today_and_cross_the_year() -> None:

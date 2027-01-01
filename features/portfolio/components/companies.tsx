@@ -14,7 +14,7 @@ import { api, message } from "@/lib/api/client";
 import { switchTenant } from "@/lib/company/live-company";
 import { usePortfolioLogos } from "@/features/portfolio/lib/logos";
 import { CompanyLogo } from "@/components/shared/company-logo";
-import { Kpi } from "@/features/portfolio/components/figures";
+import { Kpi, PhoneMoney } from "@/features/portfolio/components/figures";
 import { RegistrationCard } from "@/features/portfolio/components/compliance";
 import { DocumentsCard } from "@/features/portfolio/components/documents";
 import { BusinessModelSelect, CompanyEditor, entityNames, PeopleList } from "@/features/portfolio/components/company-editor";
@@ -85,7 +85,7 @@ function CompanyTable({ list, period, onAdd, onOpen, onEdit, canEdit }: { list: 
         <thead className="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground"><tr><th className="w-8 py-2"><span className="sr-only">Compare</span></th><th className="py-2 pr-3">Company</th><th className="px-3 py-2">Health</th>{money && <th className="px-3 py-2">Sales</th>}<th className="px-3 py-2">Open pipeline</th><th className="px-3 py-2">People</th><th className="px-3 py-2">Filings past due</th><th className="py-2 pl-3" /></tr></thead>
         <tbody>{shown.map((item) => <tr key={item.id} onClick={(event) => { if (!(event.target as HTMLElement).closest("a,button,input,label")) onOpen(item.id); }} className="cursor-pointer border-b border-border transition-colors last:border-0 hover:bg-surface-2">
           <td className="py-2.5"><input type="checkbox" aria-label={`Compare ${item.name}`} checked={compare.includes(item.id)} disabled={!compare.includes(item.id) && compare.length >= 4} onChange={() => toggle(item.id)} /></td>
-          <td className="py-2.5 pr-3"><button type="button" className="text-left font-medium text-accent hover:underline" onClick={() => onOpen(item.id)}>{item.name}</button><p className="text-xs text-muted-foreground">{businessLine(item)}{item.current ? " · open now" : ""}</p></td>
+          <td className="py-2.5 pr-3"><button type="button" className="text-left font-medium text-accent hover:underline" onClick={() => onOpen(item.id)}>{item.name}</button><p className="text-xs text-muted-foreground">{businessLine(item)}{item.current ? " · open now" : ""}</p>{money && item.books && <PhoneMoney profit={n(item.books.current.profitBeforePayroll) - (payrollFor(item, period) ?? 0)} late={n(item.money?.overdue)} />}</td>
           <td className="px-3">{item.health ? <Badge variant={healthTone[item.health.status]} title={item.health.reasons.join("\n") || "Nothing needs attention"}>{healthName[item.health.status]}</Badge> : "—"}</td>
           {money && <td className="px-3 tabular-nums">{!sells(item) ? <span className="text-xs text-muted-foreground">No sales</span> : item.books ? inrExact(n(item.books.current.netSales)) : "Not shared"}</td>}
           <td className="px-3 tabular-nums">{dealMoney(item, n(item.crm.pipelineValue), inrExact)}</td>
@@ -119,7 +119,7 @@ function Compare({ list, period, onClear }: { list: PortfolioCompany[]; period: 
     ["People", (item) => String(item.people?.headcount ?? 0)],
     ["Approvals waiting", (item) => String(item.approvals.reduce((sum, entry) => sum + entry.count, 0))],
     ["Open tickets", (item) => String(item.openTickets)],
-    ["Filings past due", (item) => String(pastDue(item))],
+    ["Filings past due", (item) => item.complianceSetUp || pastDue(item) ? String(pastDue(item)) : "Not set up"],
   ];
   return <SectionCard title={`Comparing ${list.length} companies`} description="The same measures side by side, for the period chosen above." action={<Button size="sm" variant="ghost" onClick={onClear}>Clear</Button>}>
     <div className="overflow-x-auto"><table className="w-full min-w-[480px] text-left text-sm"><thead className="border-b border-border text-[11px] uppercase tracking-wide text-muted-foreground"><tr><th className="py-2 pr-4">Measure</th>{list.map((item) => <th key={item.id} className="px-3 py-2">{item.name}</th>)}</tr></thead><tbody>{rows.map(([label, value]) => <tr key={label} className="border-b border-border last:border-0"><td className="py-2.5 pr-4 font-medium">{label}</td>{list.map((item) => <td key={item.id} className="px-3 py-2.5 tabular-nums">{value(item)}</td>)}</tr>)}</tbody></table></div>

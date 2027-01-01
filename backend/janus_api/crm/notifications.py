@@ -59,6 +59,7 @@ Kind = Literal[
     "booking",
     "tasks_withdrawn",
     "task_assigned",
+    "request_decided",
 ]
 WS = "workspace=crm-sales"
 # A browser notification about something that happened long ago (the worker was down) is noise.
@@ -121,7 +122,7 @@ async def tell(
     )
 
 
-async def _name(db: AsyncSession, user_id: int | None) -> str | None:
+async def name_of(db: AsyncSession, user_id: int | None) -> str | None:
     if user_id is None:
         return None
     name: str | None = await db.scalar(select(User.name).where(User.id == user_id))
@@ -131,7 +132,8 @@ async def _name(db: AsyncSession, user_id: int | None) -> str | None:
 # Who gave someone work opens its notice (`task_given`, `lead_given`, `leads_assigned`). Found by
 # the words after the name, so the name as it was written is found even after a rename.
 _GIVER = re.compile(
-    r"^.+? (?=gave you (?:a task: |\d+ tasks$|a new lead: )|assigned you (?:the lead |\d+ leads$))"
+    r"^.+? (?=gave you (?:a task: |\d+ tasks$|a new lead: )|assigned you (?:the lead |\d+ leads$)"
+    r"|handed you \d+ )"
 )
 
 
@@ -160,7 +162,7 @@ async def task_given(
     it is due) each. Nobody is told about tasks they gave themselves."""
     if not tasks or assignee is None or assignee == actor_id:
         return
-    by = await _name(db, actor_id) or "A colleague"
+    by = await name_of(db, actor_id) or "A colleague"
     first, subject, about = tasks[0]
     one = len(tasks) == 1
     await tell(
@@ -190,7 +192,7 @@ async def lead_given(
     if owner_id is None or owner_id == actor_id:
         return
     who = customer or "a new customer"
-    by = await _name(db, actor_id)
+    by = await name_of(db, actor_id)
     title = f"{by} gave you a new lead: {who}" if by else f"New lead for you: {who}"
     body = f"From {_source(source)}" + (f" · {requirement.strip()}" if requirement.strip() else "")
     await tell(
@@ -220,7 +222,7 @@ async def leads_assigned(
     moved = [lead for lead in leads if lead.owner_id != owner_id]
     if not moved:
         return
-    by = await _name(db, actor_id) or "Someone"
+    by = await name_of(db, actor_id) or "Someone"
     if len(moved) == 1:
         lead = moved[0]
         customer = await db.scalar(

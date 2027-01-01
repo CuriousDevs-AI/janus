@@ -14,7 +14,6 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     ["sources:manage", "Connect where leads come from (forms, ads, WhatsApp)"],
     ["channels:manage", "Set up chat and messaging channels"],
     ["templates:manage", "Write message templates"],
-    ["messages:send_marketing", "Send marketing messages"],
     ["sequences:manage", "Build follow-up sequences"],
     ["quotes:approve", "Approve quotes above the discount limit"],
     ["goals:manage", "Set sales goals and targets"],

@@ -7,8 +7,9 @@ company's own context (the caller sets it), so row-level security applies.
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from janus_api.support.models import SupportTicket
 
@@ -66,4 +67,27 @@ async def tickets(db: AsyncSession, tenant_id: int, today: date) -> Tickets:
         urgent=int(urgent or 0),
         escalated=int(escalated or 0),
         older_than_week=int(old or 0),
+    )
+
+
+def _theirs(tenant_id: int, user_id: int) -> list[ColumnElement[bool]]:
+    return [
+        SupportTicket.tenant_id == tenant_id,
+        SupportTicket.assignee == str(user_id),
+        SupportTicket.status.not_in(CLOSED),
+    ]
+
+
+async def assigned_count(db: AsyncSession, tenant_id: int, user_id: int) -> int:
+    """Open tickets this person is answering."""
+    count = await db.scalar(
+        select(func.count(SupportTicket.id)).where(*_theirs(tenant_id, user_id))
+    )
+    return int(count or 0)
+
+
+async def hand_over(db: AsyncSession, tenant_id: int, leaver: int, taker: int) -> None:
+    """Their open tickets go to someone else, when they leave."""
+    await db.execute(
+        update(SupportTicket).where(*_theirs(tenant_id, leaver)).values(assignee=str(taker))
     )

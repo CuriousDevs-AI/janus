@@ -777,6 +777,7 @@ export default function CustomersPage() {
               <tr className="border-b border-border/50 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                 <th className="w-8 pb-2 pr-2">
                   <Checkbox
+                    aria-label="Select all"
                     checked={allSelected}
                     onCheckedChange={(c) =>
                       setSelectedIds(

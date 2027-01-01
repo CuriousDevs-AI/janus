@@ -287,7 +287,9 @@ async def switch_off(tenant_id: int) -> bool:
 
     async with session_factory()() as db, db.begin():
         await set_context(db, tenant_id=tenant_id)
-        tenant = await db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+        tenant = await db.scalar(
+            select(Tenant).where(Tenant.id == tenant_id).with_for_update(key_share=True)
+        )
         if tenant is None:
             raise SystemExit(f"No company with id {tenant_id}.")
         was_on = tenant.ip_allowlist_enabled

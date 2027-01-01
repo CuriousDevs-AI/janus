@@ -698,3 +698,55 @@ async def company_report(
             db, c, p, await engine.sources(db, c), conversion=conversion, compare_on=compare_on
         )
     return await crm_reports.losses(db, c, p, await engine.losses(db, c), compare_on=compare_on)
+
+
+async def request_decided(
+    db: AsyncSession,
+    tenant_id: int,
+    asker: int | None,
+    title: str,
+    link: str,
+    *,
+    body: str,
+    actor_id: int,
+    record_id: int,
+) -> None:
+    """Tells whoever asked for something (a purchase requisition) that it was decided."""
+    from janus_api.crm.notifications import tell
+
+    await tell(
+        db,
+        tenant_id,
+        asker,
+        "request_decided",
+        title,
+        link,
+        body=body,
+        actor_id=actor_id,
+        record_id=record_id,
+    )
+
+
+async def open_work(db: AsyncSession, tenant_id: int, user_id: int) -> dict[str, int]:
+    """What a person still has open (crm.handover)."""
+    from janus_api.crm import handover
+
+    return await handover.open_work(db, tenant_id, user_id)
+
+
+async def hand_over(
+    db: AsyncSession, tenant_id: int, actor_id: int, leaver: int, taker: int
+) -> dict[str, int]:
+    """Gives what a leaver has open to a colleague (crm.handover)."""
+    from janus_api.crm import handover
+
+    return await handover.hand_over(db, tenant_id, actor_id, leaver, taker)
+
+
+async def left_behind(
+    db: AsyncSession, tenant_id: int, leaver: int, told: list[int], actor_id: int | None
+) -> None:
+    """Tells those in charge what a leaver left with nobody (crm.handover)."""
+    from janus_api.crm import handover
+
+    await handover.left_behind(db, tenant_id, leaver, told, actor_id)

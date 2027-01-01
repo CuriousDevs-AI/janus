@@ -728,7 +728,7 @@ async def _jit_member(
     from janus_api.auth.service import create_user
     from janus_api.billing import service as billing
 
-    await db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+    await db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update(key_share=True))
     await billing.check_room(db, tenant_id)
     user = await db.scalar(select(User).where(User.email == address, User.deleted_at.is_(None)))
     if user is None:

@@ -1,4 +1,8 @@
+"use client";
+
+import * as React from "react";
 import { cn } from "@/lib/utils";
+import { SwitchNameContext } from "@/components/ui/switch";
 
 export function SectionCard({
   title,
@@ -40,13 +44,14 @@ export function SettingRow({
   children: React.ReactNode;
   className?: string;
 }) {
+  const id = React.useId();
   return (
     <div className={cn("flex items-center justify-between gap-4 rounded-md border-b border-border/60 px-2 -mx-2 py-3 last:border-0 transition-colors hover:bg-surface-2/50", className)}>
       <div className="flex flex-col gap-0.5 pr-4">
-        <p className="text-[13px] text-foreground">{label}</p>
+        <p id={id} className="text-[13px] text-foreground">{label}</p>
         {description && <p className="text-[11.5px] text-muted-foreground">{description}</p>}
       </div>
-      <div className="shrink-0">{children}</div>
+      <div className="shrink-0"><SwitchNameContext.Provider value={id}>{children}</SwitchNameContext.Provider></div>
     </div>
   );
 }

@@ -304,7 +304,7 @@ export default function ActivitiesPage() {
                 <SelectItem value="all">Everyone</SelectItem>
               </SelectContent>
             </Select>
-            <Button size="sm" variant="secondary" onClick={reloadAll}>
+            <Button size="sm" variant="secondary" aria-label="Refresh" onClick={reloadAll}>
               <RefreshCw className="size-3.5" />
             </Button>
             {canWrite && (

@@ -382,6 +382,7 @@ export function TeamChat() {
 
   return (
     <div className="flex h-[calc(100dvh-3.5rem)] min-h-0 bg-background">
+      <h1 className="sr-only">Team Chat</h1>
       <aside
         aria-label="Chat list"
         className={cn(

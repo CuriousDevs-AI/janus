@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
+import { afterSignIn } from "@/lib/auth/after-sign-in";
 import { rememberVerificationSent } from "@/components/auth/verify-waiting";
 
 const schema = z.object({
@@ -43,10 +44,19 @@ export default function SignupPage() {
         }),
       });
       rememberVerificationSent(values.email);
-      toast.success(
-        "Account created. Check your email to verify it, then sign in and set up your company.",
-      );
-      router.replace("/login");
+      // Signed in with what was just typed, so nobody types it twice.
+      try {
+        await api("/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ email: values.email, password: values.password }),
+        });
+      } catch {
+        toast.success("Account created. Sign in to carry on.");
+        router.replace("/login");
+        return;
+      }
+      toast.success("Account created. Check your email to verify it.");
+      await afterSignIn((href) => router.replace(href));
     } catch (error) {
       const msg = message(error);
       if (msg.includes("Unable to create") || msg.includes("account_unavailable")) {

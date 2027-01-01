@@ -76,17 +76,17 @@ APPROVALS: dict[str, tuple[str, str, str]] = {
     "stock_adjustments": (
         "Stock adjustments",
         "Stock adjustment",
-        "/workspace/operations-inventory?workspace=operations-inventory",
+        "/workspace/operations-inventory?view=inventory&workspace=operations-inventory",
     ),
     "requisitions": (
         "Purchase requisitions",
         "Purchase requisition",
-        "/workspace/operations-inventory?workspace=operations-inventory",
+        "/workspace/operations-inventory?view=procurement&workspace=operations-inventory",
     ),
     "project_changes": (
         "Project changes",
         "Project change",
-        "/workspace/projects-delivery?workspace=projects-delivery",
+        "/workspace/projects-delivery?view=changes&workspace=projects-delivery",
     ),
     "it_changes": (
         "IT changes",
@@ -315,6 +315,8 @@ async def company_summary(
         onLeaveToday=staff.on_leave_today,
         pendingLeave=staff.pending_leave,
         pendingClaims=staff.pending_claims,
+        joining=staff.joining,
+        lateJoinerTasks=staff.late_joiner_tasks,
         monthlyPayroll=rupees(staff.monthly_payroll) if money else None,
         claimsValue=rupees(staff.claims_value) if money else None,
     )
@@ -458,6 +460,15 @@ async def company_summary(
             "medium",
             f"{quiet_count} open leads have had no call or message for 3 days or more",
             crm.QUIET_LEADS,
+        )
+    if staff.late_joiner_tasks:
+        late_tasks = staff.late_joiner_tasks
+        out.attention = attention.with_line(
+            out.attention,
+            "medium",
+            f"{late_tasks} task{'' if late_tasks == 1 else 's'} for new joiners"
+            f" {'is' if late_tasks == 1 else 'are'} past the date",
+            f"{HR}?view=onboarding&workspace=hr-people",
         )
     out.documents = docs
     for severity, text in documents.attention_lines(docs):

@@ -81,11 +81,11 @@ function AddPerson({ list, owner, onClose, onDone }: { list: PortfolioCompany[];
   const owned = list.filter(shares);
   const offered = owner ? accessRoles : accessRoles.filter(([value]) => ADMIN_GIVES.includes(value));
   const [email, setEmail] = React.useState("");
-  const [role, setRole] = React.useState<PortfolioRole>("group_finance");
+  const [role, setRole] = React.useState<PortfolioRole | null>(null);
   const [companies, setCompanies] = React.useState<string[]>([]);
   const [saving, setSaving] = React.useState(false);
   const [touched, setTouched] = React.useState(false);
-  const error = !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim()) ? "Enter a valid email." : companies.length === 0 ? "Choose at least one company." : "";
+  const error = !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim()) ? "Enter a valid email." : !role ? "Choose a role." : companies.length === 0 ? "Choose at least one company." : "";
   async function save() {
     setTouched(true);
     if (error) return;
@@ -104,7 +104,7 @@ function AddPerson({ list, owner, onClose, onDone }: { list: PortfolioCompany[];
     <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <label className="grid gap-1.5 text-xs text-muted-foreground">Email<Input type="email" autoFocus value={email} onChange={(event) => setEmail(event.target.value)} /></label>
       <fieldset className="grid gap-1.5"><legend className="mb-1 text-xs text-muted-foreground">Role</legend>
-        <div className="grid max-h-64 gap-1.5 overflow-y-auto pr-1">{offered.map(([value, detail]) => <label key={value} className={`flex cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2 transition-colors ${role === value ? "border-accent bg-accent-muted" : "border-border hover:bg-surface-2"}`}>
+        <div className="grid gap-1.5">{offered.map(([value, detail]) => <label key={value} className={`flex cursor-pointer items-start gap-2.5 rounded-md border px-3 py-2 transition-colors ${role === value ? "border-accent bg-accent-muted" : "border-border hover:bg-surface-2"}`}>
           <input type="radio" name="role" className="mt-1" checked={role === value} onChange={() => setRole(value)} />
           <span><span className="block text-sm font-medium">{roleLabel(value)}</span><span className="block text-xs text-muted-foreground">{detail}</span></span>
         </label>)}</div>

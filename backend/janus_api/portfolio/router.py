@@ -225,7 +225,7 @@ async def unmark_filed(
     dependencies=[_includes("compliance")],
 )
 async def set_registration(
-    company_id: str, data: schemas.Registration, actor: CurrentActor, db: Db, request: Request
+    company_id: str, data: schemas.RegistrationIn, actor: CurrentActor, db: Db, request: Request
 ) -> schemas.Registration:
     return await compliance.set_registration(
         db, actor.user.id, actor.session.tenant_id, company_id, data, request_ip(request)

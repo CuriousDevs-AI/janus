@@ -19,6 +19,7 @@ from janus_api.core.security import now
 from janus_api.core.tenancy import set_context
 from janus_api.org import overview as org
 from janus_api.org import service as org_service
+from janus_api.org.service import access_words
 from janus_api.portfolio import schemas
 from janus_api.portfolio.access import readable_companies
 from janus_api.portfolio.periods import inr
@@ -71,6 +72,7 @@ EVENTS: dict[str, tuple[str, str]] = {
     "invitation.created": ("People", "invited someone"),
     "auth.invitation_accepted": ("People", "joined the company"),
     "membership.updated": ("People", "changed someone's role or access"),
+    "invitation.revoked": ("People", "cancelled an invitation"),
     "team.created": ("People", "created a team"),
     "business.workspace_created": ("Setup", "switched on a workspace"),
     "business.automation_published": ("Setup", "published a workflow"),
@@ -150,6 +152,8 @@ async def activity(
         except (ValueError, TypeError):
             pass
     found: list[tuple[int, str, audit.Event]] = []
+    # Who was invited, changed or removed, for a reader who manages people in that company.
+    named: dict[int, str] = {}
     try:
         for tenant_id in await readable_companies(db, user_id):
             await set_context(db, user_id=user_id, tenant_id=tenant_id)
@@ -161,8 +165,10 @@ async def activity(
             kinds = [
                 action for action, (area, _) in EVENTS.items() if money or area not in MONEY_AREAS
             ]
-            for event in await audit.recent(db, tenant_id, kinds, since, PER_COMPANY):
-                found.append((tenant_id, company.name, event))
+            recent = await audit.recent(db, tenant_id, kinds, since, PER_COMPANY)
+            found.extend((tenant_id, company.name, event) for event in recent)
+            if "members:manage" in role.permissions:
+                named |= await access_words(db, tenant_id, recent)
     finally:
         await set_context(db, user_id=user_id, tenant_id=current_tenant)
     if before is not None:
@@ -176,6 +182,8 @@ async def activity(
     totals: list[int | None] = []
     for tenant_id, name, event in found:
         area, text = EVENTS[event.action]
+        if said := named.get(event.id):
+            text = said[:1].lower() + said[1:]
         who = event.customer or (people[event.user_id].name if event.user_id in people else "Janus")
         money = area in MONEY_AREAS
         paise = _paise(event.details) if money else None

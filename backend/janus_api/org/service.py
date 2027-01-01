@@ -12,6 +12,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import digest, now, random_token
 from janus_api.core.tenancy import set_context
 from janus_api.org import schemas
+from janus_api.org.access_log import access_words as access_words
 from janus_api.org.models import Invitation, Membership, Role, Team, TeamMember, Tenant
 from janus_api.org.overview import my_sandboxes
 from janus_api.org.schemas import TenantOut, date_format, number_locale
@@ -249,12 +250,16 @@ async def disable_memberships_for_deletion(db: AsyncSession, user_id: int) -> No
     )
     for member in memberships:
         await set_context(db, user_id=user_id, tenant_id=member.tenant_id)
-        await db.scalar(select(Tenant).where(Tenant.id == member.tenant_id).with_for_update())
+        await db.scalar(
+            select(Tenant).where(Tenant.id == member.tenant_id).with_for_update(key_share=True)
+        )
         # A concurrent role change may have completed while waiting for the tenant lock.
         await db.refresh(member)
         role = await db.get(Role, member.role_id)
         if role and role.name == "owner" and member.status == "active":
             await ensure_other_owner(db, member.tenant_id, member.id)
+        if member.status == "active":
+            await tell_left_behind(db, member, None)
         member.status = "disabled"
         await db.flush()
     await set_context(db, user_id=user_id)
@@ -369,7 +374,9 @@ async def find_invitation(db: AsyncSession, token: str, *, lock: bool = False) -
     await set_context(db, tenant_id=int(tenant_id), user_id=actor)
     if lock:
         # Use the same tenant -> invitation lock order as resend/revoke.
-        await db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+        await db.scalar(
+            select(Tenant).where(Tenant.id == tenant_id).with_for_update(key_share=True)
+        )
     statement = select(Invitation).where(
         Invitation.token_hash == token_hash,
         Invitation.used_at.is_(None),
@@ -432,7 +439,9 @@ async def accept_siblings(
 
 async def accept_membership(db: AsyncSession, invite: Invitation, user_id: int) -> None:
     await set_context(db, tenant_id=invite.tenant_id, user_id=user_id)
-    await db.scalar(select(Tenant).where(Tenant.id == invite.tenant_id).with_for_update())
+    await db.scalar(
+        select(Tenant).where(Tenant.id == invite.tenant_id).with_for_update(key_share=True)
+    )
     existing = await db.scalar(
         select(Membership).where(
             Membership.tenant_id == invite.tenant_id, Membership.user_id == user_id
@@ -484,7 +493,8 @@ async def update_membership(
 
         if not await account_is_active(db, member.user_id):
             raise ApiError("account_deleted", "A deleted account cannot be reactivated.", 409)
-    if next_status == "disabled" and member.status == "active":
+    switched_off = next_status == "disabled" and member.status == "active"
+    if switched_off:
         member.suspended_at = now()
         member.suspended_by = actor_id
     elif next_status == "active" and member.status == "disabled":
@@ -493,6 +503,15 @@ async def update_membership(
     member.role_id, member.status = next_role.id, next_status
     if "manager_id" in data.model_fields_set:
         member.manager_id = data.manager_id
+    handed: dict[str, int] | None = None
+    if data.handover_to is not None:
+        if next_status != "disabled":
+            raise ApiError(
+                "still_active", "Someone who can sign in keeps their work. Switch them off.", 422
+            )
+        handed = await _hand_over(db, tenant_id, actor_id, member, data.handover_to)
+    elif switched_off:
+        await tell_left_behind(db, member, actor_id)
     record(
         db,
         "membership.updated",
@@ -504,9 +523,79 @@ async def update_membership(
             "status": next_status,
             "role": next_role.name,
             **({"manager_id": data.manager_id} if "manager_id" in data.model_fields_set else {}),
+            **({"handover_to": data.handover_to, **handed} if handed is not None else {}),
         },
     )
     return (await member_outputs(db, [(member, next_role)]))[0]
+
+
+async def member_work(db: AsyncSession, tenant_id: int, member_id: int) -> dict[str, int]:
+    """What a member still has open: asked about before they are switched off."""
+    from janus_api.crm import overview as crm
+
+    user_id = await db.scalar(
+        select(Membership.user_id).where(
+            Membership.id == member_id, Membership.tenant_id == tenant_id
+        )
+    )
+    if user_id is None:
+        raise ApiError("not_found", "Member not found.", 404)
+    return await crm.open_work(db, tenant_id, user_id)
+
+
+async def _hand_over(
+    db: AsyncSession, tenant_id: int, actor_id: int, leaver: Membership, taker_id: int
+) -> dict[str, int]:
+    """What a switched-off member still had open goes to another member who can work on it."""
+    from janus_api.crm import overview as crm
+
+    row = (
+        await db.execute(
+            select(Membership, Role)
+            .join(Role, Role.id == Membership.role_id)
+            .where(
+                Membership.id == taker_id,
+                Membership.tenant_id == tenant_id,
+                Membership.status == "active",
+                Membership.id != leaver.id,
+            )
+        )
+    ).first()
+    if row is None:
+        raise ApiError("invalid_owner", "Choose someone else who can sign in to take over.", 422)
+    if "leads:read_own" not in permissions_of(row[0], row[1]):
+        raise ApiError(
+            "invalid_owner", "That person's role does not open CRM & Sales. Choose another.", 422
+        )
+    return await crm.hand_over(db, tenant_id, actor_id, leaver.user_id, row[0].user_id)
+
+
+async def tell_left_behind(db: AsyncSession, member: Membership, actor_id: int | None) -> None:
+    """Their access ended and nobody took over: their manager is told, or the Owners when they
+    have none who can sign in."""
+    from janus_api.crm import overview as crm
+
+    told = (
+        await db.scalars(
+            select(Membership.user_id).where(
+                Membership.id == member.manager_id,
+                Membership.tenant_id == member.tenant_id,
+                Membership.status == "active",
+            )
+        )
+    ).all() or (
+        await db.scalars(
+            select(Membership.user_id)
+            .join(Role, Role.id == Membership.role_id)
+            .where(
+                Membership.tenant_id == member.tenant_id,
+                Membership.status == "active",
+                Membership.id != member.id,
+                Role.name == "owner",
+            )
+        )
+    ).all()
+    await crm.left_behind(db, member.tenant_id, member.user_id, list(told), actor_id)
 
 
 async def lock_workspace(
@@ -515,7 +604,12 @@ async def lock_workspace(
     actor_id: int,
     permission: str,
 ) -> Tenant:
-    tenant = await db.scalar(select(Tenant).where(Tenant.id == tenant_id).with_for_update())
+    """One change to the company's people, roles or settings at a time. Everywhere this row is
+    locked it is FOR NO KEY UPDATE (key_share): a full lock also stops anyone adding a row that
+    points at the company, so the same person signing in at that moment deadlocked with it."""
+    tenant = await db.scalar(
+        select(Tenant).where(Tenant.id == tenant_id).with_for_update(key_share=True)
+    )
     if tenant is None:
         raise ApiError("not_found", "Workspace not found.", 404)
     # Permissions may have changed while waiting for a concurrent workspace mutation.
@@ -670,9 +764,13 @@ async def list_members(
 # role stays the one way to every power, and the last Owner can never be removed (see
 # ensure_other_owner).
 OWNER_ONLY = frozenset({"portfolio:share"})
-# What a custom role may hold: every permission Janus knows, less the Owner's own and what every
-# member holds anyway.
-ROLE_PERMISSIONS = frozenset(PERMISSIONS - OWNER_ONLY - MEMBER_PERMISSIONS)
+# messages:send_marketing is checked nowhere: sequences are sent by whoever works the lead
+# (leads:write) and built with sequences:manage. Roles saved with it keep it harmlessly, but it is
+# not offered, so nobody believes that leaving it out stops someone from sending.
+UNUSED = frozenset({"messages:send_marketing"})
+# What a custom role may hold: every permission Janus knows, less the Owner's own, what every
+# member holds anyway and what does nothing.
+ROLE_PERMISSIONS = frozenset(PERMISSIONS - OWNER_ONLY - MEMBER_PERMISSIONS - UNUSED)
 # Names a custom role may not take, so it is never mistaken for a built-in one (the code checks
 # "owner" by name).
 RESERVED_ROLE_NAMES = frozenset(

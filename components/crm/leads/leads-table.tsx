@@ -212,7 +212,7 @@ export function LeadsTable({
                 <td className="sticky right-0 z-30 w-9 border-l border-border bg-surface px-0 py-2 text-center group-hover:bg-surface-2/40" onClick={(e) => e.stopPropagation()}>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <button type="button" className="mx-auto inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground/40 transition-colors hover:bg-surface-2 hover:text-foreground data-[state=open]:bg-surface-2 data-[state=open]:text-foreground">
+                      <button type="button" aria-label="More actions" className="mx-auto inline-flex size-7 items-center justify-center rounded-sm text-muted-foreground/40 transition-colors hover:bg-surface-2 hover:text-foreground data-[state=open]:bg-surface-2 data-[state=open]:text-foreground">
                         <MoreHorizontal className="size-4" />
                       </button>
                     </DropdownMenuTrigger>

@@ -44,7 +44,7 @@ const OPS = "/workspace/operations-inventory?workspace=operations-inventory";
 const PROJECTS = "/workspace/projects-delivery?workspace=projects-delivery";
 const TICKETS = "/workspace/customer-support?view=tickets&workspace=customer-support";
 
-export function workFor(list: PortfolioCompany[]): WorkItem[] {
+export function workFor(list: PortfolioCompany[], postsSalaries: (company: PortfolioCompany) => boolean = () => true): WorkItem[] {
   const items: WorkItem[] = [];
   for (const company of list) {
     const add = (item: Omit<WorkItem, "company" | "key">) => items.push({ ...item, company, key: `${company.id}:${item.kind}:${item.title}` });
@@ -92,7 +92,7 @@ export function workFor(list: PortfolioCompany[]): WorkItem[] {
       else if (doc.status === "expiring") add({ kind: "renew", priority: "medium", title: `Renew ${doc.name}`, detail: `Expires in ${doc.daysLeft} day${doc.daysLeft === 1 ? "" : "s"}.`, due: doc.expiresOn, to: `/portfolio?view=companies&company=${company.id}` });
     }
     const pay = company.payroll;
-    if (pay && !pay.posted && Number(pay.fromHr) > 0) add({ kind: "books", priority: "low", title: `Post ${pay.label} salaries to the books`, detail: `${inr(Number(pay.fromHr))} from HR, so profit after salaries is recorded, not estimated.`, due: null, to: "/portfolio?view=finance" });
+    if (pay && !pay.posted && postsSalaries(company) && Number(pay.fromHr) > 0) add({ kind: "books", priority: "low", title: `Post ${pay.label} salaries to the books`, detail: `${inr(Number(pay.fromHr))} from HR, so profit after salaries is recorded, not estimated.`, due: null, to: "/portfolio?view=finance" });
     const cash = company.cash;
     if (cash?.runwayMonths !== null && cash?.runwayMonths !== undefined && cash.runwayMonths < 6) add({ kind: "books", priority: cash.runwayMonths < 3 ? "high" : "medium", title: `Cash lasts about ${cash.runwayMonths} months`, detail: `${inr(Number(cash.total))} in the bank, ${inr(Number(cash.monthlyBurn))} a month more going out than coming in.`, due: null, to: "/portfolio?view=finance" });
     for (const gap of company.complianceGaps.filter((entry) => entry.kind === "missing")) {

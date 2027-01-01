@@ -54,13 +54,14 @@ async def save(
         )
     elif kind not in TOLD_BY_TRAIL:
         # Which record changed, never what is in it (salaries, bank details stay out of the trail).
+        person = await service.whose(db, tenant_id, kind, key)
         await record_coalesced(
             db,
             "hr.record_saved",
             user_id=actor.user.id,
             tenant_id=tenant_id,
             ip=request_ip(request),
-            details={"kind": kind, "key": key},
+            details={"kind": kind, "key": key} | ({"person": person} if person else {}),
             same=("kind", "key"),
         )
     if kind == "config" and key == "org.departments":
@@ -74,6 +75,7 @@ async def save(
 async def delete(
     kind: schemas.Kind, key: Key, actor: CurrentActor, db: Db, request: Request
 ) -> Response:
+    person = await service.whose(db, actor.session.tenant_id, kind, key)
     await service.delete(db, actor, kind, key)
     record(
         db,
@@ -81,7 +83,7 @@ async def delete(
         user_id=actor.user.id,
         tenant_id=actor.session.tenant_id,
         ip=request_ip(request),
-        details={"kind": kind, "key": key},
+        details={"kind": kind, "key": key} | ({"person": person} if person else {}),
     )
     return Response(status_code=204)
 

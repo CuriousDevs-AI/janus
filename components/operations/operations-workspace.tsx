@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ITEM_GST_RATES } from "@/lib/stores/finance-store";
-import { TODAY, isExpired, stockOn, useOperationsStore, type Dispatch, type PurchaseOrder } from "@/lib/stores/operations-store";
+import { TODAY, isExpired, isLow, stockOn, useOperationsStore, type Dispatch, type PurchaseOrder } from "@/lib/stores/operations-store";
 import { todayIso } from "@/lib/today";
 import { syncBudgetLines } from "@/lib/finance/finance-records";
 import { setWorkflowRule, syncCompanyRules } from "@/lib/company/company-rules-records";
@@ -164,7 +164,7 @@ function OperationsReportsView() {
     const value = items.filter((i) => !i.trackBatch).reduce((sum, i) => sum + stockOn(movements, i.id, l.id) * i.rate, 0);
     return { name: l.name, value };
   });
-  const lowStock = items.filter((i) => !i.trackBatch && stockOn(movements, i.id) <= i.reorderLevel).length;
+  const lowStock = items.filter((i) => !i.trackBatch && isLow(i, stockOn(movements, i.id))).length;
   const undelivered = dispatches.filter((d) => d.status === "dispatched").length;
   const openOrderValue = orders.reduce((sum, o) => sum + o.lines.reduce((s2, l) => s2 + (l.qty - l.received) * l.rate, 0), 0);
   const pendingRequisitions = requisitions.filter((r) => r.status === "pending").length;
@@ -332,6 +332,16 @@ function RequisitionsView({ me }: { me: string }) {
   const [budgetLineId, setBudgetLineId] = React.useState("");
   const [reason, setReason] = React.useState("");
   const [vendorFor, setVendorFor] = React.useState<Record<string, string>>({});
+  const [rejecting, setRejecting] = React.useState<(typeof requisitions)[number] | null>(null);
+  const [why, setWhy] = React.useState("");
+
+  async function reject() {
+    if (!rejecting) return;
+    const problem = await rejectRequisition(rejecting.id, why.trim(), me);
+    if (problem) return toast.error(problem);
+    toast.success(`${rejecting.number} rejected`);
+    setRejecting(null);
+  }
 
   async function raise() {
     const problem = await addRequisition({ itemId, qty: Number(qty), estimatedRate: Number(rate), locationId: Number(locationId), budgetLineId, reason }, me);
@@ -392,7 +402,7 @@ function RequisitionsView({ me }: { me: string }) {
                     ? <span className="text-xs text-muted-foreground">Waiting for someone else to approve</span>
                     : <>
                       <Button size="sm" variant="secondary" onClick={() => approve(r.id, r.budgetLineId)}>Approve</Button>
-                      <Button size="sm" variant="ghost" onClick={() => { void rejectRequisition(r.id, "Rejected from requisitions", me).then((p) => { if (p) toast.error(p); }); }}>Reject</Button>
+                      <Button size="sm" variant="ghost" onClick={() => { setWhy(""); setRejecting(r); }}>Reject</Button>
                     </>
                   ) : null}
                   {r.status === "approved" ? (
@@ -407,6 +417,16 @@ function RequisitionsView({ me }: { me: string }) {
           })}
         </CardContent>
       </Card>
+      <Dialog open={rejecting !== null} onOpenChange={(open) => !open && setRejecting(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Reject {rejecting?.number}?</DialogTitle><DialogDescription>{rejecting?.requester} is told, with your reason.</DialogDescription></DialogHeader>
+          <form className="flex flex-col gap-1.5" onSubmit={(e) => { e.preventDefault(); if (why.trim().length >= 3) void reject(); }}>
+            <Label htmlFor="req-why">Why</Label>
+            <Input id="req-why" autoFocus value={why} maxLength={300} placeholder="e.g. We have enough stock until March" onChange={(e) => setWhy(e.target.value)} />
+            <DialogFooter><Button type="button" variant="secondary" onClick={() => setRejecting(null)}>Cancel</Button><SavingButton type="button" disabled={why.trim().length < 3} onClick={reject}>Reject requisition</SavingButton></DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
@@ -683,7 +703,7 @@ function OverviewView() {
   const movements = useOperationsStore((state) => state.movements);
   const dispatches = useOperationsStore((state) => state.dispatches);
   const adjustments = useOperationsStore((state) => state.adjustments);
-  const low = items.filter((item) => stockOn(movements, item.id) <= item.reorderLevel);
+  const low = items.filter((item) => isLow(item, stockOn(movements, item.id)));
   const session = useSession();
   const me = session.user.name ?? session.user.email ?? "You";
   const requisitions = useOperationsStore((state) => state.requisitions);
@@ -756,7 +776,7 @@ function ProductsView() {
   const [show, setShow] = React.useState<Show>(() => params.get("stock") === "low" ? "low" : params.get("stock") === "out" ? "out" : "all");
   const [find, setFind] = React.useState("");
   const onHand = (item: (typeof items)[number]) => stockOn(movements, item.id);
-  const fits = (item: (typeof items)[number], kind: Show) => kind === "all" || (kind === "out" ? onHand(item) <= 0 : onHand(item) <= item.reorderLevel);
+  const fits = (item: (typeof items)[number], kind: Show) => kind === "all" || (kind === "out" ? onHand(item) <= 0 : isLow(item, onHand(item)));
   const term = find.trim().toLowerCase();
   const shown = items.filter((item) => fits(item, show) && (!term || `${item.name} ${item.sku} ${item.hsn}`.toLowerCase().includes(term)));
 
@@ -804,7 +824,7 @@ function ProductsView() {
                   <td className="px-4 py-3">{item.hsn}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{money(item.rate)}</td>
                   <td className="px-4 py-3 text-right">{item.gstRate}%</td>
-                  <td className="px-4 py-3 text-right tabular-nums"><span className={onHand(item) <= 0 ? "font-medium text-danger" : onHand(item) <= item.reorderLevel ? "font-medium text-amber-700 dark:text-amber-400" : ""}>{onHand(item)} {item.unit}</span>{item.reorderLevel > 0 ? <span className="mt-1 ml-auto block h-1 w-20 overflow-hidden rounded-full bg-surface-2"><span className={`block h-full rounded-full ${onHand(item) <= item.reorderLevel ? "bg-amber-500" : "bg-accent"}`} style={{ width: `${Math.min(100, (onHand(item) / (item.reorderLevel * 3)) * 100)}%` }} /></span> : null}</td>
+                  <td className="px-4 py-3 text-right tabular-nums"><span className={onHand(item) <= 0 ? "font-medium text-danger" : isLow(item, onHand(item)) ? "font-medium text-amber-700 dark:text-amber-400" : ""}>{onHand(item)} {item.unit}</span>{item.reorderLevel > 0 ? <span className="mt-1 ml-auto block h-1 w-20 overflow-hidden rounded-full bg-surface-2"><span className={`block h-full rounded-full ${onHand(item) <= item.reorderLevel ? "bg-amber-500" : "bg-accent"}`} style={{ width: `${Math.min(100, (onHand(item) / (item.reorderLevel * 3)) * 100)}%` }} /></span> : null}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{item.reorderLevel > 0 ? `${item.reorderLevel} ${item.unit}` : "—"}</td>
                   <td className="px-4 py-3">{item.trackBatch ? <Badge variant="neutral">tracked</Badge> : "—"}</td>
                 </tr>

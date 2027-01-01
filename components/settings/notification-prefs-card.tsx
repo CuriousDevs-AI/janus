@@ -25,6 +25,7 @@ export const NOTIFICATION_KINDS: Record<string, { title: string; text: string }>
   booking: { title: "A customer books, moves or cancels a meeting", text: "Through one of your booking links; it opens the meeting in Activities." },
   tasks_withdrawn: { title: "Janus closes your follow-ups", text: "When a deal is won or lost, or a lead is lost, the follow-ups you wrote on it are closed; the notice names them and opens the record." },
   task_assigned: { title: "A task is given to you", text: "A colleague plans a call, meeting or task for you, or hands one over; the notice names it, the customer and when it is due." },
+  request_decided: { title: "Your request is decided", text: "A purchase requisition you raised is approved or rejected; the notice says by whom and, for a rejection, why." },
   customer_waiting: { title: "A customer is waiting for your reply", text: "A chat assigned to you, or your lead's, has a new message. Shown and sent from the chat itself, so there is no email for it." },
 };
 export const NOTIFICATION_CHANNELS: Array<{ key: NotificationChannel; label: string }> = [

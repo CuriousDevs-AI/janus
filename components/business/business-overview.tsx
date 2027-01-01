@@ -128,7 +128,7 @@ export function LiveBusinessOverview({ company, period, onPeriod, onReload, stal
         <StatTile label="Deals won" value={String(now.wonDeals)} detail={`${company.dealValueHidden ? "Value hidden for your role" : `Worth ${inr(n(now.wonValue))}`}${winRate !== null ? ` · ${winRate}% of closed deals won` : ""}`} href={sales("deals_won")} />
         <StatTile label="Open pipeline" value={dealMoney(company, n(company.crm.pipelineValue))} detail={deals(company.crm.openDeals)} href={crm("/deals")} />
         <StatTile label="Follow-ups due" value={String((calls.followUpsToday ?? 0) + (calls.followUpsOverdue ?? 0))} detail={calls.followUpsOverdue ? `${calls.followUpsOverdue} overdue` : "None overdue"} tone={calls.followUpsOverdue ? "warning" : undefined} href={calls.followUpsOverdue ? "/activities?workspace=crm-sales&scope=all&bucket=overdue" : "/activities?workspace=crm-sales&scope=all&bucket=today"} />
-        {company.people ? <StatTile label="People" value={String(company.people.headcount)} detail={company.people.onLeaveToday ? `${company.people.onLeaveToday} on leave today` : "Nobody on leave today"} href={hr("employees")} />
+        {company.people ? <StatTile label="People" value={String(company.people.headcount)} detail={`${company.people.onLeaveToday ? `${company.people.onLeaveToday} on leave today` : "Nobody on leave today"}${company.people.joining ? ` · ${company.people.joining} more joining later` : ""}`} href={hr("employees")} />
           : <StatTile label="Members" value={String(company.members)} detail="People who can sign in" href="/settings?tab=team" />}
       </div>
     </div>

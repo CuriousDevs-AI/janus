@@ -87,6 +87,8 @@ def install_errors(app: FastAPI) -> None:
 _FIELD_RULES = {
     "pin": "The PIN code must be 6 digits.",
     "pincode": "The PIN code must be 6 digits.",
+    # Always from a link in an email: an invitation, a password reset, an address to confirm.
+    "token": "This link is not complete. Open it again from the email, or ask for a new one.",
 }
 
 

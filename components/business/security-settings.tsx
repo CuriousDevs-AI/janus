@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useSession } from "@/components/auth/session-provider";
 import { api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { formatDateTime } from "@/lib/format";
 import { deviceLabel, isPhone, timeAgo } from "@/lib/stores/session-store";
 
 type Policy = {
@@ -240,6 +241,8 @@ function CompanySessions() {
               <Icon className="size-3.5 shrink-0" aria-hidden />
               <span className="text-foreground">{deviceLabel(item.device)}</span>
               {item.current ? <Badge variant="success">You, now</Badge> : <span>last used {timeAgo(item.lastUsedAt)}</span>}
+              {/* Several browsers of one kind are told apart by when each signed in. */}
+              <span>· signed in {formatDateTime(item.createdAt, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</span>
               <span>· IP {item.ip}</span>
               {!item.current && <Button size="sm" variant="ghost" className="h-7 px-2" disabled={busy !== null} onClick={() => void endOne(item)}>{busy === item.id ? <Loader2 className="size-3 animate-spin" /> : null}Sign out</Button>}
             </li>;

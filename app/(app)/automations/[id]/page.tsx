@@ -278,6 +278,7 @@ export default function WorkflowEditorPage({ params }: { params: Promise<{ id: s
       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-2">
         <Input aria-label="Workflow name" value={draft.name} maxLength={160} onChange={(event) => change({ ...draft, name: event.target.value })} className="h-9 min-w-[12rem] flex-1 sm:max-w-[24rem] border-transparent bg-transparent px-1 text-lg font-semibold hover:border-input focus:border-input" />
         <Badge variant={status.tone}>{status.label}</Badge>
+        {draft.name.length >= 160 && <span role="status" className="text-xs text-warning">A name stops at 160 characters.</span>}
         <span className="text-xs text-muted-foreground" aria-live="polite">{saveState === "saving" ? "Saving draft…" : saveState === "unsaved" ? "Unsaved changes" : saveState === "error" ? <span className="text-danger">Not saved: {saveError}</span> : workflow.draftChanged ? "Draft saved · not live yet" : "Draft saved"}</span>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <Button size="icon" variant="ghost" aria-label="Undo" disabled={!past.length} onClick={undo}><Undo2 className="size-4" /></Button>

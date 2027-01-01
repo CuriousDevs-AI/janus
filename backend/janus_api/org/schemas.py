@@ -146,6 +146,8 @@ class MembershipUpdate(BaseModel):
     status: MemberStatus | None = None
     role: RoleName | None = None
     manager_id: int | None = None
+    # The member who takes over what a switched-off person still has open.
+    handover_to: int | None = Field(default=None, ge=1, le=2**63 - 1)
 
     @model_validator(mode="after")
     def nonempty_patch(self) -> Self:
@@ -167,6 +169,17 @@ class MemberOut(BaseModel):
     last_active_at: datetime | None = None
     suspended_at: datetime | None = None
     suspended_by: str | None = None
+
+
+class MemberWork(BaseModel):
+    """What someone still has open, to hand over when they leave."""
+
+    leads: int
+    deals: int
+    tasks: int
+    quotes: int
+    chats: int
+    tickets: int
 
 
 class WorkspaceAccess(BaseModel):

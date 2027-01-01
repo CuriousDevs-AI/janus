@@ -26,3 +26,16 @@ export function BusinessRefused() {
     />
   </div>;
 }
+
+/** A workspace the person's role does not open: which one and why not, in their own menus. */
+export function WorkspaceRefused({ name }: { name: string }) {
+  const session = useSession();
+  return <div className="mx-auto max-w-[800px] px-6 py-10">
+    <EmptyState
+      icon={ShieldAlert}
+      title={`Your role does not open ${name}`}
+      description={`You are signed in to ${session.tenant.name} as ${roleLabel(session.role)}. Ask the Owner or an admin if you need something in ${name}.`}
+      action={<Button asChild size="sm"><Link href={homeForPermissions(session.permissions)}>Back to your home page</Link></Button>}
+    />
+  </div>;
+}

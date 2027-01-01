@@ -150,6 +150,7 @@ function MembersTab({ members, roles, assignable, me }: { members: Loaded<Member
   const [query, setQuery] = React.useState("");
   const [busy, setBusy] = React.useState<string | null>(null);
   const [granting, setGranting] = React.useState<Member | null>(null);
+  const [leaving, setLeaving] = React.useState<Member | null>(null);
   const everyone = members.data ?? [];
   const list = everyone.filter((item) => `${item.name} ${item.email} ${roleLabel(item.role)}`.toLowerCase().includes(query.toLowerCase()))
     .sort((a, b) => byRank(a.role, b.role) || a.name.localeCompare(b.name));
@@ -190,12 +191,57 @@ function MembersTab({ members, roles, assignable, me }: { members: Loaded<Member
               {[...new Set([member.role, ...assignable.map((role) => role.name)])].sort(byRank).map((name) => <option key={name} value={name}>{roleLabel(name)}</option>)}
             </select> : <Badge variant={member.role === "owner" ? "accent" : "neutral"}>{roleLabel(member.role)}</Badge>}
             {canEdit && !off && member.role !== "owner" && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setGranting(member)}>Extra access</Button>}
-            {canEdit && member.role !== "owner" && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => { if (off || window.confirm(`Switch off ${member.name}? They are signed out and cannot sign in until switched back on.`)) void change(member, { status: off ? "active" : "disabled" }, off ? `${member.name} can sign in again.` : `${member.name} is switched off.`); }}>{busy === member.id ? <Loader2 className="size-3.5 animate-spin" /> : null}{off ? "Switch on" : "Switch off"}</Button>}
+            {canEdit && off && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setLeaving(member)}>Hand over work</Button>}
+            {canEdit && member.role !== "owner" && <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => { if (off) void change(member, { status: "active" }, `${member.name} can sign in again.`); else setLeaving(member); }}>{busy === member.id ? <Loader2 className="size-3.5 animate-spin" /> : null}{off ? "Switch on" : "Switch off"}</Button>}
           </div>
         </li>;
       })}</ul>}
+    {leaving && <LeavingDialog member={leaving} takers={everyone.filter((item) => item.id !== leaving.id && item.status === "active" && permissionsOf(item).some((key) => key === "*" || key === "leads:read_own"))} onClose={() => setLeaving(null)} onDone={() => { setLeaving(null); members.reload(); }} />}
     {granting && <ExtraAccessDialog member={granting} onClose={() => setGranting(null)} onDone={() => { setGranting(null); members.reload(); }} />}
   </SectionCard>;
+}
+
+type Work = { leads: number; deals: number; tasks: number; quotes: number; chats: number; tickets: number };
+const WORK_WORDS: [keyof Work, string, string][] = [["leads", "open lead", "open leads"], ["deals", "open deal", "open deals"], ["tasks", "task to do", "tasks to do"], ["quotes", "quote not answered", "quotes not answered"], ["chats", "customer chat", "customer chats"], ["tickets", "support ticket", "support tickets"]];
+
+/** Switching someone off, or after it: what they still have open, and who takes it over. */
+function LeavingDialog({ member, takers, onClose, onDone }: { member: Member; takers: Member[]; onClose: () => void; onDone: () => void }) {
+  const off = member.status !== "active";
+  const work = useApi<Work>(`/members/${member.id}/work`);
+  // Their manager is the likeliest to take over; "later" leaves the work in their name.
+  const [taker, setTaker] = React.useState(() => takers.some((item) => item.id === member.manager_id) ? member.manager_id! : "");
+  const [saving, setSaving] = React.useState(false);
+  const lines = WORK_WORDS.filter(([key]) => work.data?.[key]).map(([key, one, many]) => `${work.data![key]} ${work.data![key] === 1 ? one : many}`);
+  const some = lines.length > 0;
+  const to = takers.find((item) => item.id === taker);
+  const handing = some && taker !== "" && taker !== "later";
+  // Unknown work is not "no work": without the list, only switching off is offered.
+  const ready = off ? handing : Boolean(work.error) || (Boolean(work.data) && (!some || taker !== ""));
+  async function save() {
+    setSaving(true);
+    try {
+      await api(`/members/${member.id}`, { method: "PATCH", body: JSON.stringify({ ...(off ? {} : { status: "disabled" }), ...(handing ? { handover_to: Number(taker) } : {}) }) });
+      toast.success(`${off ? "" : `${member.name} is switched off. `}${handing ? `${to?.name ?? "The new owner"} has their open work and was told.` : some ? "Their open work is still in their name." : ""}`.trim());
+      onDone();
+    } catch (error) { toast.error(message(error)); setSaving(false); }
+  }
+  return <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}><DialogContent className="max-w-md">
+    <DialogHeader><DialogTitle>{off ? `Hand over ${member.name}'s work` : `Switch off ${member.name}?`}</DialogTitle><DialogDescription>{off ? "They can no longer sign in. Won and lost deals and finished tasks stay in their name." : "They are signed out at once and cannot sign in until switched back on."}</DialogDescription></DialogHeader>
+    {work.loading ? <p role="status" className="text-sm text-muted-foreground">Checking what they still have open…</p>
+      : work.error ? <p className="text-sm text-danger">Could not read what they still have open: {work.error}</p>
+      : !some ? <p className="text-sm text-muted-foreground">They have no open leads, deals, tasks, quotes, chats or tickets.</p>
+      : <div className="grid gap-3">
+        <div className="rounded-md border border-border bg-surface-2 p-3 text-sm"><p className="font-medium">Still open in their name</p><p className="mt-1 text-muted-foreground">{lines.join(" · ")}</p></div>
+        <div className="grid gap-1.5"><Label htmlFor="handover-to">Who takes over?</Label>
+          <select id="handover-to" className={select} value={taker} disabled={saving} onChange={(event) => setTaker(event.target.value)}>
+            <option value="" disabled>Choose a person</option>
+            {[...takers].sort((a, b) => a.name.localeCompare(b.name)).map((item) => <option key={item.id} value={item.id}>{item.name} ({roleLabel(item.role)})</option>)}
+            {!off && <option value="later">Decide later</option>}
+          </select>
+          <p className="text-xs text-muted-foreground">{taker === "later" ? "Customers may wait until you do. Use Hand over work beside their name here. Their manager, or the Owner, gets a notification." : "They get everything above and one notification. Only people whose role opens CRM & Sales are listed."}</p></div>
+      </div>}
+    <DialogFooter><Button variant="secondary" disabled={saving} onClick={onClose}>{off && !some ? "Close" : "Cancel"}</Button>{(!off || some) && <Button disabled={!ready || saving} onClick={() => void save()}>{saving && <Loader2 className="size-3.5 animate-spin" />}{off ? "Hand over" : handing ? "Hand over and switch off" : "Switch off"}</Button>}</DialogFooter>
+  </DialogContent></Dialog>;
 }
 
 function ExtraAccessDialog({ member, onClose, onDone }: { member: Member; onClose: () => void; onDone: () => void }) {
@@ -230,7 +276,7 @@ function InviteDialog({ roles, all, onClose, onDone }: { roles: Role[]; all: Rol
     <form onSubmit={send}>
       <DialogHeader><DialogTitle>Invite someone</DialogTitle><DialogDescription>They get an email with a link to join. Choose the narrowest role that lets them do their job.</DialogDescription></DialogHeader>
       <div className="my-4 grid gap-3">
-        <div className="grid gap-1.5"><Label htmlFor="invite-email">Email</Label><Input id="invite-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.in" autoFocus /></div>
+        <div className="grid gap-1.5"><Label htmlFor="invite-email">Email</Label><Input id="invite-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.in" autoFocus aria-invalid={Boolean(email.trim()) && !valid} aria-describedby="invite-email-help" />{email.trim() && !valid ? <p id="invite-email-help" className="text-xs text-muted-foreground">Type the whole address, like name@company.in.</p> : null}</div>
         <div className="grid gap-1.5"><Label htmlFor="invite-role">Role</Label><select id="invite-role" className={select} value={role} onChange={(event) => setRole(event.target.value)}>{offered.map((item) => <option key={item.name} value={item.name}>{roleLabel(item.name)}</option>)}</select><p className="text-xs text-muted-foreground">{describe(all.find((item) => item.name === role))}</p></div>
       </div>
       <DialogFooter><Button type="button" variant="secondary" disabled={saving} onClick={onClose}>Cancel</Button><Button type="submit" disabled={!valid || saving}>{saving ? <Loader2 className="size-3.5 animate-spin" /> : <Mail className="size-3.5" />}Send invitation</Button></DialogFooter>

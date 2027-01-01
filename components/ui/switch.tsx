@@ -4,9 +4,15 @@ import * as React from "react";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
 import { cn } from "@/lib/utils";
 
+/** The id of the text a switch sits beside (SettingRow), which names it unless it has its own name. */
+const SwitchNameContext = React.createContext<string | undefined>(undefined);
+
 function Switch({ className, ...props }: React.ComponentProps<typeof SwitchPrimitive.Root>) {
+  const beside = React.useContext(SwitchNameContext);
+  const named = props["aria-label"] || props["aria-labelledby"] || props.id;
   return (
     <SwitchPrimitive.Root
+      aria-labelledby={named ? undefined : beside}
       className={cn(
         "peer inline-flex h-4.5 w-8 shrink-0 items-center rounded-full border border-transparent transition-colors outline-none",
         "data-[state=checked]:bg-accent data-[state=unchecked]:bg-surface-3 data-[state=unchecked]:border-border",
@@ -25,4 +31,4 @@ function Switch({ className, ...props }: React.ComponentProps<typeof SwitchPrimi
   );
 }
 
-export { Switch };
+export { Switch, SwitchNameContext };

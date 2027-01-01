@@ -604,8 +604,8 @@ export default function LeadsPage() {
             </DropdownMenuContent>
           </DropdownMenu>
           <div className="hidden h-4 w-px bg-border sm:block" />
-          {([["table", List], ["board", LayoutGrid], ["quality", BarChart3]] as const).map(([v, Icon]) => (
-            <button key={v} type="button" aria-pressed={view === v} onClick={() => setView(v)} className={cn("p-1 transition-colors", view === v ? "text-foreground" : "text-muted-foreground/50 hover:text-muted-foreground")}><Icon className="size-3.5" /></button>
+          {([["table", List, "Table"], ["board", LayoutGrid, "Board"], ["quality", BarChart3, "Quality"]] as const).map(([v, Icon, name]) => (
+            <button key={v} type="button" aria-label={`${name} view`} title={`${name} view`} aria-pressed={view === v} onClick={() => setView(v)} className={cn("p-1 transition-colors", view === v ? "text-foreground" : "text-muted-foreground/50 hover:text-muted-foreground")}><Icon className="size-3.5" /></button>
           ))}
           <Popover>
             <PopoverTrigger asChild>

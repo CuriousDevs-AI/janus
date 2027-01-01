@@ -13,7 +13,10 @@ export class APIError extends Error {
   }
 }
 
-const UNREACHABLE = "You're offline or Janus can't be reached. Nothing was saved — try again when you're connected.";
+const OFFLINE = "You're offline. Nothing was saved — try again when you're connected.";
+const DOWN = "Janus can't be reached right now. Nothing was saved — try again in a minute.";
+/** Offline is this device's trouble, Janus not answering is ours: say which. */
+const unreachable = () => (typeof navigator !== "undefined" && navigator.onLine === false ? OFFLINE : DOWN);
 /** What browsers say when a request never reached the server (Chrome, Firefox, Safari). */
 const NETWORK_FAILURE = /^(Failed to fetch|NetworkError when attempting to fetch resource\.?|Load failed|Network request failed)$/;
 
@@ -23,7 +26,7 @@ async function reach(input: string, init?: RequestInit) {
     return await fetch(input, init);
   } catch (error) {
     // fetch throws a TypeError only when the request never got an answer; a cancel stays as it is.
-    if (error instanceof TypeError) throw new APIError(UNREACHABLE, 0, "network");
+    if (error instanceof TypeError) throw new APIError(unreachable(), 0, "network");
     throw error;
   }
 }
@@ -66,8 +69,17 @@ async function refreshSession() {
   return refreshing;
 }
 
+/** Fired when a request (other than /me, which the session reads itself) was refused because this
+ * person's access to the company has ended. */
+export const accessEnded = "janus-access-ended";
+
+/** Fired when a request was refused because its workspace has been switched off. */
+export const workspaceOff = "janus-workspace-off";
+
 async function responseError(response: Response) {
   const data = await response.json().catch(() => null);
+  if (response.status === 403 && data?.error?.code === "membership_inactive" && !response.url.endsWith("/me") && typeof window !== "undefined") window.dispatchEvent(new Event(accessEnded));
+  if (response.status === 403 && data?.error?.code === "workspace_inactive" && typeof window !== "undefined") window.dispatchEvent(new Event(workspaceOff));
   return new APIError(
     data?.error?.message || "Request failed. Please try again.",
     response.status,
@@ -129,7 +141,7 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
 }
 
 export function message(error: unknown) {
-  if (error instanceof TypeError && NETWORK_FAILURE.test(error.message)) return UNREACHABLE;
+  if (error instanceof TypeError && NETWORK_FAILURE.test(error.message)) return unreachable();
   return error instanceof Error
     ? error.message
     : "Something went wrong. Please try again.";

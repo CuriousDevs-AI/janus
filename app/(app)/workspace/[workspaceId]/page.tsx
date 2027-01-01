@@ -9,7 +9,9 @@ import { PageHeader } from "@/components/shared/page-header";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { getNavSectionsForWorkspace } from "@/lib/nav-config";
+import { workspaceOff } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
+import { UpgradeAction } from "@/components/shared/plan-lock";
 import { OPERATIONAL_WORKSPACES, getWorkspaceDefinition, isWorkspaceId } from "@/lib/workspace-config";
 import { useWorkspace } from "@/components/layout/workspace-context";
 import { useSession } from "@/components/auth/session-provider";
@@ -53,6 +55,15 @@ function WorkspacePageInner({
   const session = useSession();
   const searchParams = useSearchParams();
   const switchedOn = useApi<Array<{ type: string; status: string }>>("/workspaces");
+  const plan = session.locked?.[routeWorkspaceId.replaceAll("-", "_")];
+  // Switched off while this page is open: seen on coming back to it, or as soon as the server
+  // refuses something here, so its records do not stay on the screen.
+  const recheck = switchedOn.reload;
+  React.useEffect(() => {
+    window.addEventListener("focus", recheck);
+    window.addEventListener(workspaceOff, recheck);
+    return () => { window.removeEventListener("focus", recheck); window.removeEventListener(workspaceOff, recheck); };
+  }, [recheck]);
 
   if (!isWorkspaceId(routeWorkspaceId) || routeWorkspaceId in ELSEWHERE) {
     const elsewhere = isWorkspaceId(routeWorkspaceId) && mayOpenWorkspace(routeWorkspaceId, session.permissions) ? ELSEWHERE[routeWorkspaceId] : undefined;
@@ -75,8 +86,11 @@ function WorkspacePageInner({
   if (OPERATIONAL_WORKSPACES.includes(routeWorkspaceId) && switchedOn.data && !switchedOn.data.some((item) => item.status === "active" && item.type === routeWorkspaceId.replaceAll("-", "_"))) {
     return (
       <div className="mx-auto flex max-w-[1200px] flex-col">
-        <PageHeader title="Not switched on" description="This workspace is off for the current company." />
-        <div className="px-6 pb-10"><Card><CardContent className="p-6 text-sm text-muted-foreground">Its records are kept. The Owner or an admin can switch it on in Business Management → Workspaces.</CardContent></Card></div>
+        <PageHeader title={`${workspace.name} is not switched on`} description="This workspace is off for the current company." />
+        <div className="px-6 pb-10"><Card><CardContent className="flex flex-col items-start gap-3 p-6 text-sm text-muted-foreground">
+          {plan ? <><p>It is in the {plan} plan. Anything already recorded in it is kept.</p><UpgradeAction plan={plan} /></>
+            : <p>Its records are kept. The Owner or an admin can switch it on in Business Management → Workspaces.</p>}
+        </CardContent></Card></div>
       </div>
     );
   }

@@ -23,6 +23,7 @@ from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.core.money import inr_exact
 from janus_api.core.numbering import one_at_a_time
+from janus_api.crm import overview as crm
 from janus_api.finance import service as finance
 from janus_api.operations.models import (
     OpsAdjustment,
@@ -1996,6 +1997,20 @@ async def raise_requisition(
     return await _requisition_out(db, row)
 
 
+async def _tell_asker(db: Db, row: OpsRequisition, actor: Actor, *, why: str = "") -> None:
+    """Whoever raised a requisition hears that it was approved or rejected, and why."""
+    await crm.request_decided(
+        db,
+        row.tenant_id,
+        row.requested_by,
+        f"{row.number} was {row.status} by {actor.user.name}",
+        "/workspace/operations-inventory?view=procurement&workspace=operations-inventory",
+        body=why,
+        actor_id=actor.user.id,
+        record_id=row.id,
+    )
+
+
 @router.post("/requisitions/{key}/approve", response_model=RequisitionOut)
 async def approve_requisition(key: str, actor: Stock, db: Db, request: Request) -> RequisitionOut:
     """Approves a requisition if its budget line still has the money, read on the server."""
@@ -2032,6 +2047,7 @@ async def approve_requisition(key: str, actor: Stock, db: Db, request: Request) 
         ip=request_ip(request),
         details={"requisition": row.number, "value_paise": value},
     )
+    await _tell_asker(db, row, actor)
     return await _requisition_out(db, row)
 
 
@@ -2059,6 +2075,7 @@ async def reject_requisition(
         ip=request_ip(request),
         details={"requisition": row.number},
     )
+    await _tell_asker(db, row, actor, why=row.rejected_reason)
     return await _requisition_out(db, row)
 
 

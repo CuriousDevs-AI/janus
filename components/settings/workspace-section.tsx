@@ -242,13 +242,13 @@ function WorkspacesPanel() {
       </div>
 
       <SectionCard title="Active workspaces" description="Switched on for this business. Open one to work in it." action={<Link href="/audit?area=settings&workspace=business" className="text-xs font-medium text-accent hover:underline">History of changes</Link>}>
-        <div className="grid gap-3">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {!ready && <p className="text-sm text-muted-foreground">Loading workspaces…</p>}
           {created.map((workspace) => {
             const team = staffing(workspace.id);
             const wsName = recordFor(workspace.id)?.name || workspace.name;
             const wsDesc = recordFor(workspace.id)?.description || workspace.description;
-            return <div key={workspace.id} className="group flex flex-col gap-3 border border-border bg-surface px-4 py-4 sm:flex-row sm:items-center" style={{ borderLeft: "3px solid var(--accent)" }}>
+            return <div key={workspace.id} className="group flex flex-col gap-3 border border-border bg-surface px-4 py-4 lg:flex-row lg:items-center" style={{ borderLeft: "3px solid var(--accent)" }}>
               <span className="flex min-w-0 flex-1 flex-col gap-1">
                 <span className="flex items-center gap-2 text-sm font-medium text-foreground">{wsName}<Badge variant="success">Active</Badge></span>
                 <span className="text-xs text-muted-foreground">{wsDesc}</span>
@@ -262,7 +262,7 @@ function WorkspacesPanel() {
                   <Link href="/lead-sources?workspace=crm-sales" className="text-accent hover:underline">Lead sources</Link>
                 </span>}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Button size="sm" variant="outline" onClick={() => setSettingsFor(workspace.id)} className="gap-1.5 text-muted-foreground hover:text-foreground" title="Your own sidebar and look for this workspace, in this browser"><Pencil className="size-3" />My view</Button>
                 {workspace.id !== "team-chat" && <Button size="sm" variant="outline" onClick={() => setDeactivateTarget(workspace.id)} title="Switch off" aria-label={`Switch off ${wsName}`} className="text-muted-foreground hover:text-warning"><Power className="size-3.5" /></Button>}
                 {recordFor(workspace.id)?.access?.canOpen !== false && <Link href={workspace.id === "crm-sales" ? "/dashboard?workspace=crm-sales" : workspace.id === "team-chat" ? "/team?workspace=team-chat" : `/workspace/${workspace.id}?workspace=${workspace.id}`}><Button size="sm">Open {wsName}<ArrowRight className="ml-1 size-3" /></Button></Link>}
@@ -279,7 +279,7 @@ function WorkspacesPanel() {
           {available.map((workspace) => {
             const before = recordFor(workspace.id);
             const plan = planFor(workspace.id);
-            return <div key={workspace.id} className="flex items-center gap-3 border border-dashed border-border bg-surface px-4 py-3">
+            return <div key={workspace.id} className="flex min-w-0 flex-wrap items-center gap-3 border border-dashed border-border bg-surface px-4 py-3">
               <span className="flex size-9 shrink-0 items-center justify-center bg-accent-muted text-accent"><Plus className="size-4" /></span>
               <span className="min-w-0 flex-1"><span className="block text-sm font-medium text-foreground">{before?.name ?? workspace.name}{before && <Badge variant="neutral" className="ml-2">Switched off</Badge>}</span><span className="mt-1 block text-xs text-muted-foreground">{before ? "Its records are kept; switching it on brings them back and its workflows run again." : workspace.description}</span></span>
               {plan ? <span className="flex shrink-0 flex-col items-end gap-1"><Badge variant="neutral">{plan} plan</Badge><UpgradeAction plan={plan} /></span> : <Button size="sm" variant="outline" onClick={() => openActivate(workspace.id)} className="gap-1.5"><Plus className="size-3" />{before ? "Switch on" : "Activate"}</Button>}

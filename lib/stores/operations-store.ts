@@ -93,6 +93,11 @@ export function stockOn(movements: Movement[], itemId: string, locationId?: numb
     .reduce((sum, m) => sum + m.qty, 0);
 }
 
+/** At or under its reorder level, as the Business Overview counts it; no level set is never low. */
+export function isLow(item: Item, onHand: number) {
+  return item.reorderLevel > 0 && onHand <= item.reorderLevel;
+}
+
 export function isExpired(batch: Batch | undefined) {
   return !!batch && batch.expiry < TODAY;
 }

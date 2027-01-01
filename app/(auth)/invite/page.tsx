@@ -28,12 +28,27 @@ function Invite() {
     <div className="flex flex-col gap-5">
       <h1 className="text-2xl font-semibold">Join your team</h1>
       {!invitation.data ? (
-        <p role="status">
-          {invitation.error ||
-            (token
-              ? "Loading invitation…"
-              : "Open the invitation link from your email.")}
-        </p>
+        token && !invitation.error ? (
+          <p role="status">Loading invitation…</p>
+        ) : (
+          <div role="alert" className="flex flex-col gap-4 text-sm">
+            <p>
+              {token
+                ? "This invitation cannot be opened. It may have been used already, cancelled, replaced by a newer one, or be too old."
+                : "This link is not complete. Open it again from the invitation email."}
+            </p>
+            <p className="text-muted-foreground">
+              Ask the person who invited you to send it again. If you have joined already, sign in.
+            </p>
+            {token && invitation.error && (
+              <p className="text-muted-foreground">{invitation.error}</p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button asChild><Link href="/login">Sign in</Link></Button>
+              {token && <Button variant="outline" onClick={invitation.reload}>Try again</Button>}
+            </div>
+          </div>
+        )
       ) : (
         <>
           <p className="text-sm text-muted-foreground">
@@ -59,7 +74,7 @@ function Invite() {
                         },
                   ),
                 });
-                router.replace("/leads");
+                router.replace("/");
                 router.refresh();
               } catch (error) {
                 setError(message(error));

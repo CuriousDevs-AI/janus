@@ -419,7 +419,7 @@ function ChatRow({ item, active, onPick, onRefresh }: { item: TeamSpace; active:
               )}
             </span>
             {item.unread > 0 && !item.muted ? (
-              <span className="min-w-5 rounded-full bg-success px-1.5 text-center text-[11px] font-bold tabular-nums text-white shadow-sm shadow-success/30">
+              <span className="min-w-5 rounded-full bg-success px-1.5 text-center text-[11px] font-bold tabular-nums text-background shadow-sm shadow-success/30">
                 {item.unread > 99 ? "99+" : item.unread}
               </span>
             ) : null}

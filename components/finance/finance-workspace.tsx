@@ -3012,8 +3012,8 @@ function MultiCurrencyView({ me }: { me: string }) {
         <CardHeader><CardTitle className="text-base">Currency Converter</CardTitle></CardHeader>
         <CardContent className="p-4">
           <div className="flex flex-wrap items-end gap-3">
-            <div><Label>INR Amount</Label><Input type="number" value={convertAmt} onChange={(e) => setConvertAmt(e.target.value)} className="w-40 tabular-nums" /></div>
-            <div><Label>Convert to</Label><select className={selectClass} value={fromCur} onChange={(e) => setFromCur(e.target.value)}>{rates.map((r) => <option key={r.code} value={r.code}>{r.code} — {r.name}</option>)}</select></div>
+            <div><Label htmlFor="fx-amount">INR Amount</Label><Input id="fx-amount" type="number" value={convertAmt} onChange={(e) => setConvertAmt(e.target.value)} className="w-40 tabular-nums" /></div>
+            <div><Label htmlFor="fx-to">Convert to</Label><select id="fx-to" className={selectClass} value={fromCur} onChange={(e) => setFromCur(e.target.value)}>{rates.map((r) => <option key={r.code} value={r.code}>{r.code} — {r.name}</option>)}</select></div>
             <div className="pb-1 text-lg font-semibold tabular-nums">{selectedRate ? `${selectedRate.symbol}${formatNumber(converted, { maximumFractionDigits: 2 })}` : "—"}</div>
           </div>
         </CardContent>
@@ -3021,7 +3021,7 @@ function MultiCurrencyView({ me }: { me: string }) {
       <Dialog open={!!editCode} onOpenChange={(open) => { if (!open) setEditCode(""); }}>
         <DialogContent>
           <DialogHeader><DialogTitle>Update {editCode}/INR rate</DialogTitle><DialogDescription>Set the current exchange rate for {editCode} to INR.</DialogDescription></DialogHeader>
-          <div><Label>Rate (1 {editCode} = ₹)</Label><Input type="number" step="0.01" value={editRate} onChange={(e) => setEditRate(e.target.value)} /></div>
+          <div><Label htmlFor="fx-rate">Rate (1 {editCode} = ₹)</Label><Input id="fx-rate" type="number" step="0.01" value={editRate} onChange={(e) => setEditRate(e.target.value)} /></div>
           <DialogFooter><Button variant="outline" onClick={() => setEditCode("")}>Cancel</Button><Button onClick={() => { const err = updateRate(editCode, Number(editRate), me); if (err) { toast.error(err); return; } toast.success(`${editCode} rate updated to ₹${editRate}`); setEditCode(""); }}>Update rate</Button></DialogFooter>
         </DialogContent>
       </Dialog>
@@ -3106,8 +3106,8 @@ function AuditExportView() {
         <Kpi label="Filtered" value={String(filtered.length)} detail="In date range" />
       </div>
       <div className="flex flex-wrap items-end gap-3">
-        <div><Label>From</Label><Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="w-40" /></div>
-        <div><Label>To</Label><Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="w-40" /></div>
+        <div><Label htmlFor="audit-from">From</Label><Input id="audit-from" type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="w-40" /></div>
+        <div><Label htmlFor="audit-to">To</Label><Input id="audit-to" type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="w-40" /></div>
         <Button onClick={exportCsv}>Export CSV ({filtered.length} entries)</Button>
       </div>
       <Card>
@@ -3382,6 +3382,20 @@ function dealInvoiceLines(deal: DealToInvoice): DraftLine[] {
   });
 }
 
+/** The HSN and SAC codes this company already uses, with the item each was for: its stock items
+ * first, then its invoices. Offered, never filled in for an item not seen before. */
+function useKnownHsn() {
+  const items = useOperationsStore((state) => state.items);
+  const invoices = useFinanceStore((state) => state.invoices);
+  return React.useMemo(() => {
+    const known = new Map<string, { item: string; hsn: string }>();
+    const add = (item: string, hsn: string) => { const key = item.trim().toLowerCase(); if (key && /^\d{4,8}$/.test(hsn) && !known.has(key)) known.set(key, { item: item.trim(), hsn }); };
+    for (const item of items) add(item.name, item.hsn);
+    for (const invoice of invoices) for (const line of invoice.lines) add(line.item, line.hsn);
+    return [...known.values()].slice(0, 200);
+  }, [items, invoices]);
+}
+
 function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initialDeal?: string; onClose: () => void }) {
   const session = useSession();
   const canCreate = can(session, "billing:manage");
@@ -3436,11 +3450,14 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
   const sameState = supply ?? known.sameState;
   const preview = invoiceTotals({ sameState: sameState ?? true, lines: lines.map((line) => ({ ...line, gstRate: line.gstRate ?? 0 })), id: "", number: "", customer, customerCompany, date: today, dueDate: due, payments: [], createdBy: me });
 
+  const codes = useKnownHsn();
   function update(index: number, patch: Partial<DraftLine>) {
     setLines((current) => current.map((line, i) => i === index ? { ...line, ...patch } : line));
   }
   async function save() {
     if (customer.trim().length < 2) return setError("Enter the customer name.");
+    const noCode = lines.findIndex((line) => !/^\d{4,8}$/.test(line.hsn.trim()));
+    if (noCode >= 0) return setError(`${lines[noCode].item.trim() || `Line ${noCode + 1}`} needs its HSN code (goods) or SAC code (services), 4 to 8 digits. ${codes.length ? "Click the HSN box to choose one used before, or ask" : "Ask"} your accountant for the right one.`);
     if (lines.some((line) => line.item.trim().length < 2 || !/^\d{4,8}$/.test(line.hsn.trim()) || line.qty <= 0 || line.rate <= 0)) return setError("Each line needs an item, an HSN code (4 to 8 digits), a quantity and a rate above zero.");
     if (dealInvoices.length && againFor !== dealId) return setError("This deal is already invoiced. Tick \"Raise another invoice for this deal\" if this bills a further part of it.");
     const priced: InvoiceLine[] = [];
@@ -3476,11 +3493,12 @@ function NewInvoiceDialog({ me, initialDeal = "", onClose }: { me: string; initi
               <label className="mt-2 flex items-center gap-1.5 text-xs"><input type="checkbox" checked={againFor === dealId} onChange={(e) => setAgainFor(e.target.checked ? dealId : "")} />Raise another invoice for this deal (a further part or milestone)</label>
             </div>
           ) : null}
+          <datalist id="inv-hsn-known">{codes.map((entry) => <option key={`${entry.hsn}:${entry.item}`} value={entry.hsn}>{entry.item}</option>)}</datalist>
           <div className="flex flex-col gap-2">
             {lines.map((line, index) => (
               <div key={index} className="grid grid-cols-2 gap-2 sm:grid-cols-[2fr_1fr_0.8fr_1fr_1fr_auto]">
-                <div className="col-span-2 flex flex-col gap-1.5 sm:col-span-1"><Label htmlFor={`inv-item-${index}`}>Item</Label><Input id={`inv-item-${index}`} aria-label={`Item ${index + 1}`} placeholder="Item" value={line.item} onChange={(e) => update(index, { item: e.target.value })} /></div>
-                <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-hsn-${index}`}>HSN</Label><Input id={`inv-hsn-${index}`} aria-label={`HSN ${index + 1}`} placeholder="HSN" value={line.hsn} onChange={(e) => update(index, { hsn: e.target.value })} /></div>
+                <div className="col-span-2 flex flex-col gap-1.5 sm:col-span-1"><Label htmlFor={`inv-item-${index}`}>Item</Label><Input id={`inv-item-${index}`} aria-label={`Item ${index + 1}`} placeholder="Item" value={line.item} onChange={(e) => update(index, { item: e.target.value })} onBlur={() => { const known = codes.find((entry) => entry.item.toLowerCase() === line.item.trim().toLowerCase()); if (known && !line.hsn.trim()) update(index, { hsn: known.hsn }); }} /></div>
+                <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-hsn-${index}`}>HSN</Label><Input id={`inv-hsn-${index}`} aria-label={`HSN ${index + 1}`} list="inv-hsn-known" placeholder="e.g. 4819" value={line.hsn} onChange={(e) => update(index, { hsn: e.target.value })} /></div>
                 <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-qty-${index}`}>Quantity</Label><Input id={`inv-qty-${index}`} aria-label={`Quantity ${index + 1}`} type="number" min={0} value={line.qty} onChange={(e) => update(index, { qty: Number(e.target.value) })} /></div>
                 <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-rate-${index}`}>Rate</Label><Input id={`inv-rate-${index}`} aria-label={`Rate ${index + 1}`} type="number" min={0} value={line.rate} onChange={(e) => update(index, { rate: Number(e.target.value) })} /></div>
                 <div className="flex flex-col gap-1.5"><Label htmlFor={`inv-gst-${index}`}>GST rate</Label><select id={`inv-gst-${index}`} aria-label={`GST rate ${index + 1}`} className={selectClass} value={line.gstRate ?? ""} onChange={(e) => update(index, { gstRate: Number(e.target.value) })}>{line.gstRate === null ? <option value="" disabled>Choose GST</option> : null}{GST_RATES.map((rate) => <option key={rate} value={rate}>GST {gstRateLabel(rate)}</option>)}</select></div>

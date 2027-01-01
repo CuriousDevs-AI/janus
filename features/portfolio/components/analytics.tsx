@@ -225,7 +225,7 @@ const measures: [string, (item: PortfolioCompany) => string][] = [
   ["Projects active (late)", (item) => item.delivery ? `${item.delivery.activeProjects} (${item.delivery.lateProjects})` : "—"],
   ["Open tickets (urgent)", (item) => item.support ? `${item.support.open} (${item.support.urgent})` : "—"],
   ["Approvals waiting", (item) => String(item.approvals.reduce((sum, entry) => sum + entry.count, 0))],
-  ["Filings past due, not confirmed", (item) => String(item.compliance.filter((due) => due.status === "overdue").length)],
+  ["Filings past due, not confirmed", (item) => { const late = item.compliance.filter((due) => due.status === "overdue").length; return item.complianceSetUp || late ? String(late) : "Not set up"; }],
 ];
 
 function Details({ list }: { list: PortfolioCompany[] }) {

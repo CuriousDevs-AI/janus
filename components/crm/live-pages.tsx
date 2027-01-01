@@ -28,6 +28,9 @@ function Status({ loading, error, what }: { loading: boolean; error?: string; wh
     : <p role="alert" className="text-sm text-danger">{error ? `${what} could not be read: ${error}` : `Your role does not include this company's ${what.toLowerCase()}.`}</p>;
 }
 
+/** A label inside a sentence: "credit notes", but "IT changes" as it is. */
+const inWords = (label: string) => (/^[A-Z]{2}/.test(label) ? label : label.toLowerCase());
+
 /** Decisions waiting across the company: leave, claims, spend, credit notes, workflow runs and the rest. */
 export function LiveApprovals() {
   const { company, loading, error } = useCompany();
@@ -36,7 +39,7 @@ export function LiveApprovals() {
     <PageHeader title="Approvals" description="Everything waiting for someone to decide, from every workspace. Open one to decide it where it was raised." />
     <div className="px-6">{loading || error ? <Status loading={loading} error={error} what="Approvals" />
       : !waiting.length ? <p className="rounded-lg border border-border bg-surface px-4 py-6 text-sm text-muted-foreground">Nothing is waiting for a decision.</p>
-      : <ul className="divide-y divide-border rounded-lg border border-border bg-surface">{waiting.map((item) => <li key={item.kind}><Link href={item.to} className="flex items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-surface-2"><span><span className="font-semibold tabular-nums">{item.count}</span> {(item.count === 1 ? item.one : item.label).toLowerCase()}{item.waitingFor && <span className="text-muted-foreground"> · waiting for {item.waitingFor}</span>}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>)}</ul>}
+      : <ul className="divide-y divide-border rounded-lg border border-border bg-surface">{waiting.map((item) => <li key={item.kind}><Link href={item.to} className="flex items-center justify-between gap-3 px-4 py-3 text-sm hover:bg-surface-2"><span><span className="font-semibold tabular-nums">{item.count}</span> {inWords(item.count === 1 ? item.one : item.label)}{item.waitingFor && <span className="text-muted-foreground"> · waiting for {item.waitingFor}</span>}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>)}</ul>}
     </div>
   </div>;
 }
@@ -160,7 +163,7 @@ export function LiveNotifications() {
         <h2 className="text-sm font-semibold">Waiting for your decision</h2>
         <ul className="mt-2 divide-y divide-border">
           {!company && quoteWait > 0 && <li><Link href="/quotes?workspace=crm-sales" className="flex items-center justify-between gap-3 py-2 text-sm hover:text-accent"><span>{quoteWait} {quoteWait === 1 ? "quote needs" : "quotes need"} your approval</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>}
-          {waiting.map((item) => <li key={item.kind}><Link href={item.to} className="flex items-center justify-between gap-3 py-2 text-sm hover:text-accent"><span>{item.count} {(item.count === 1 ? item.one : item.label).toLowerCase()}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>)}
+          {waiting.map((item) => <li key={item.kind}><Link href={item.to} className="flex items-center justify-between gap-3 py-2 text-sm hover:text-accent"><span>{item.count} {inWords(item.count === 1 ? item.one : item.label)}</span><ArrowRight className="size-4 text-muted-foreground" aria-hidden /></Link></li>)}
         </ul>
       </section>}
       {company && company.attention.length > 0 && <section className="rounded-lg border border-border bg-surface p-4">
