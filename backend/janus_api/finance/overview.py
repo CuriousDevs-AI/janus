@@ -993,6 +993,21 @@ def deal_invoiced(tenant_id: int, deal_id: SQLColumnExpression[int]) -> ColumnEl
     )
 
 
+async def deal_invoice(db: AsyncSession, tenant_id: int, deal_id: int) -> str | None:
+    """The number of the latest invoice that still bills this deal (`invoice_bills`)."""
+    number: str | None = await db.scalar(
+        select(FinanceInvoice.number)
+        .where(
+            FinanceInvoice.tenant_id == tenant_id,
+            FinanceInvoice.deal_ref == str(deal_id),
+            invoice_bills(),
+        )
+        .order_by(FinanceInvoice.id.desc())
+        .limit(1)
+    )
+    return number
+
+
 async def invoices_for_quotes(
     db: AsyncSession, tenant_id: int, quote_deals: dict[int, int]
 ) -> dict[int, tuple[int, str]]:

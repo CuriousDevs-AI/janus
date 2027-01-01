@@ -131,7 +131,7 @@ export function BillingFields({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value={NONE}>{unknown ? `“${unknown}” (not a state, choose one)` : "Not set"}</SelectItem>
-            {GST_STATES.map((s) => (
+            {[...GST_STATES].sort((a, b) => a.name.localeCompare(b.name)).map((s) => (
               <SelectItem key={s.code} value={s.name}>{s.name} ({s.code})</SelectItem>
             ))}
           </SelectContent>

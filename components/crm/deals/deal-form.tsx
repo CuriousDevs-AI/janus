@@ -1,5 +1,5 @@
 "use client";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { can } from "@/lib/permissions";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -17,6 +17,8 @@ import { FieldLock } from "@/components/crm/field-lock";
 import { useFieldAccess } from "@/lib/crm/field-access";
 import { LayoutFormSections, usePageArrangement } from "@/components/crm/layout-details";
 import type { LostCategory } from "@/lib/crm/lost-reasons";
+import { confirmWon } from "@/components/crm/deals/move-stage";
+import { changedFields, keepDraft, readDraft, type DealDraft } from "@/lib/crm/deal-draft";
 import {
   Dialog,
   DialogContent,
@@ -46,6 +48,7 @@ export function DealForm({
   customerName,
   onSaved,
   amountFromItems = false,
+  startStage,
 }: {
   deal?: Deal;
   leadId?: string;
@@ -53,10 +56,20 @@ export function DealForm({
   onSaved: (deal: Deal) => void;
   /** The deal has line items, so its value comes from them and cannot be typed. */
   amountFromItems?: boolean;
+  /** The stage to open on when it is not the deal's own: Lost, to ask why before it is saved. */
+  startStage?: DealStage;
 }) {
-  const [stage, setStage] = useState<DealStage>(deal?.stage ?? "new");
-  const [lostCategory, setLostCategory] = useState<LostCategory | "">(deal?.lostCategory ?? (deal?.lostReason ? "other" : ""));
-  const [lostReason, setLostReason] = useState(deal?.lostReason ?? "");
+  const userId = useSession().user.id;
+  // What this person typed here earlier and did not save comes back (see lib/crm/deal-draft).
+  const [draft, setDraft] = useState<DealDraft | null>(() => (deal ? readDraft(userId, deal.id, "form") : null));
+  const [resets, setResets] = useState(0);
+  const [edits, setEdits] = useState(0);
+  const form = useRef<HTMLFormElement>(null);
+  const saved = useRef(false);
+  const savedCategory: LostCategory | "" = deal?.lostCategory ?? (deal?.lostReason ? "other" : "");
+  const [stage, setStage] = useState<DealStage>(startStage ?? (draft?.stage as DealStage | undefined) ?? deal?.stage ?? "new");
+  const [lostCategory, setLostCategory] = useState<LostCategory | "">((draft?.lostCategory as LostCategory | undefined) ?? savedCategory);
+  const [lostReason, setLostReason] = useState(draft?.lostReason ?? deal?.lostReason ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const fields = useFieldAccess();
@@ -67,6 +80,35 @@ export function DealForm({
   // A saved deal's value the person's role hides or locks is left out of the save (unchanged).
   const valueHidden = Boolean(deal) && (fields.hidden("amount") || off("amount"));
   const valueLocked = Boolean(deal) && fields.readOnly("amount");
+  useEffect(() => {
+    if (!deal || !form.current || saved.current) return;
+    const typed = Object.fromEntries([...new FormData(form.current).entries()].map(([key, value]) => [key, String(value)]));
+    const base: DealDraft = {
+      name: deal.name,
+      amount: deal.amount ?? "",
+      expectedCloseAt: deal.expectedCloseAt ?? "",
+      nextStep: deal.nextStep ?? "",
+      dealType: deal.dealType ?? "new",
+      forecastCategory: deal.forecastCategoryLocked ? deal.forecastCategory ?? "" : "auto",
+      stage: deal.stage,
+      lostCategory: savedCategory,
+      lostReason: deal.lostReason ?? "",
+    };
+    // A value that comes from the pricing, or that this person may not change, is never a draft.
+    if (amountFromItems || valueLocked) delete typed.amount;
+    keepDraft(userId, deal.id, "form", changedFields(base, { ...typed, stage, ...(stage === "lost" ? { lostCategory, lostReason } : {}) }));
+  }, [deal, userId, stage, lostCategory, lostReason, savedCategory, edits, resets, amountFromItems, valueLocked]);
+
+  function discard() {
+    if (!deal) return;
+    keepDraft(userId, deal.id, "form", null);
+    setDraft(null);
+    setStage(deal.stage);
+    setLostCategory(savedCategory);
+    setLostReason(deal.lostReason ?? "");
+    setResets((n) => n + 1);
+  }
+
   const controls: Record<string, ReactNode> = {
     name: (
       <div className="space-y-1.5">
@@ -76,7 +118,7 @@ export function DealForm({
           name="name"
           required
           maxLength={200}
-          defaultValue={deal?.name ?? customerName ?? ""}
+          defaultValue={draft?.name ?? deal?.name ?? customerName ?? ""}
         />
       </div>
     ),
@@ -89,7 +131,7 @@ export function DealForm({
         disabled={valueLocked}
         readOnly={amountFromItems}
         aria-describedby={amountFromItems ? "deal-amount-note" : undefined}
-        defaultValue={deal?.amount ? String(Number(deal.amount)) : ""}
+        defaultValue={draft?.amount && !amountFromItems && !valueLocked ? draft.amount : deal?.amount ? String(Number(deal.amount)) : ""}
         placeholder="0.00"
       />
       {amountFromItems && (
@@ -103,7 +145,7 @@ export function DealForm({
           id="deal-close"
           name="expectedCloseAt"
           type="date"
-          defaultValue={deal?.expectedCloseAt ?? ""}
+          defaultValue={draft?.expectedCloseAt ?? deal?.expectedCloseAt ?? ""}
         />
       </div>
     ),
@@ -131,7 +173,7 @@ export function DealForm({
           id="deal-next-step"
           name="nextStep"
           maxLength={500}
-          defaultValue={deal.nextStep ?? ""}
+          defaultValue={draft?.nextStep ?? deal.nextStep ?? ""}
           placeholder="Send revised rates by Friday"
         />
       </div>
@@ -139,7 +181,7 @@ export function DealForm({
     deal_type: deal && !off("deal_type") && (
       <div className="space-y-1.5">
         <Label htmlFor="deal-type">Type</Label>
-        <select id="deal-type" name="dealType" defaultValue={deal.dealType ?? "new"} className={FIELD}>
+        <select id="deal-type" name="dealType" defaultValue={draft?.dealType ?? deal.dealType ?? "new"} className={FIELD}>
           {DEAL_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
         </select>
       </div>
@@ -150,7 +192,7 @@ export function DealForm({
         <select
           id="deal-forecast"
           name="forecastCategory"
-          defaultValue={deal.forecastCategoryLocked ? deal.forecastCategory : "auto"}
+          defaultValue={draft?.forecastCategory ?? (deal.forecastCategoryLocked ? deal.forecastCategory : "auto")}
           className={FIELD}
         >
           {FORECAST.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
@@ -160,13 +202,17 @@ export function DealForm({
   };
   return (
     <form
+      key={resets}
+      ref={form}
+      onInput={() => setEdits((n) => n + 1)}
       onSubmit={async (event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
+        if (deal && stage === "won" && deal.stage !== "won" && !confirmWon(deal.name)) return;
         setBusy(true);
         setError("");
         try {
-          const saved = await api<Deal>(
+          const result = await api<Deal>(
             deal ? `/deals/${deal.id}` : `/leads/${leadId}/deal`,
             {
               method: deal ? "PUT" : "POST",
@@ -190,7 +236,9 @@ export function DealForm({
               }),
             },
           );
-          onSaved(saved);
+          saved.current = true;
+          if (deal) keepDraft(userId, deal.id, "form", null);
+          onSaved(result);
         } catch (error) {
           setError(message(error));
         } finally {
@@ -199,6 +247,12 @@ export function DealForm({
       }}
     >
       <fieldset disabled={busy} className="flex flex-col gap-4">
+        {draft && (
+          <p role="status" className="flex flex-wrap items-center justify-between gap-2 border border-warning/40 bg-warning-muted px-3 py-2 text-xs">
+            <span>You changed this deal earlier and did not save. Your changes are below.</span>
+            <button type="button" onClick={discard} className="font-medium underline">Discard them</button>
+          </p>
+        )}
         {home("name") && controls.name}
         {(home("amount") || home("expected_close")) && <div className="grid grid-cols-2 gap-3">
           {home("amount") && controls.amount}

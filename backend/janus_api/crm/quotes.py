@@ -468,7 +468,14 @@ def blockers(
     """Why this quote cannot be sent or accepted now."""
     out: list[qs.Blocker] = []
     if deal_stage in ("won", "lost") and quote.status in OPEN:
-        out.append(qs.Blocker(code="deal_closed", message="The deal is closed. Reopen it first."))
+        out.append(
+            qs.Blocker(
+                code="deal_closed",
+                message="The deal is won. Record whether the customer accepted this quote."
+                if deal_stage == "won"
+                else "The deal is lost. Record that the customer declined, or cancel it.",
+            )
+        )
     gaps = missing_hsn(rows)
     if gaps and seller_registered:
         out.append(qs.Blocker(code="hsn_missing", message=f"{_lines_text(gaps)} an HSN/SAC code."))
@@ -521,6 +528,9 @@ def actions(
         out.append("duplicate")
         if s == "draft" and quote.approval_state in ("required", "rejected"):
             out.append("request_approval")
+    elif writer and s in OPEN:
+        # The deal was decided on its own: its offer still needs an answer, so it never stays Sent.
+        out += ["accept", "decline", "cancel"] if deal_stage == "won" else ["decline", "cancel"]
     if (
         quote.approval_state == "pending"
         and "quotes:approve" in perms
@@ -1326,8 +1336,9 @@ async def accept(
     """The customer said yes: the quote is accepted and the deal won at its value before GST."""
     if quote.status not in OPEN:
         raise ApiError("invalid_quote_status", f"A {quote.status} quote cannot be accepted.", 409)
-    await check_can_close(db, quote, accepting=True)
     deal, *_ = await deals.get(db, deal_actor, quote.deal_id, lock=True)
+    # On a deal already won, a validity date that has passed since does not undo the customer's yes.
+    await check_can_close(db, quote, accepting=deal.stage != "won")
     if deal.stage == "lost":
         raise ApiError("deal_lost", "This deal is lost. Reopen it before accepting.", 409)
     other = await db.scalar(
@@ -1443,7 +1454,8 @@ async def update_quote_status(
             "Say how the customer answered (for example: “Said yes on WhatsApp”).",
             422,
         )
-    await _open_deal(db, actor, quote.deal_id, "close its quote")
+    # Won or lost already, the quote can still be answered (`accept` refuses on a lost deal).
+    await deals.get(db, actor, quote.deal_id, lock=True)
     if data.status == "accepted":
         await accept(
             db, quote, actor, via="manual", user_id=actor.user.id, label=None, note=note, ip=ip

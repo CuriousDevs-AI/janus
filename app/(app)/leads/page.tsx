@@ -265,11 +265,14 @@ export default function LeadsPage() {
   const canAssign = session.permissions.includes("*") || can(session, "leads:assign");
   const mayChange = (key: "phone" | "email" | "owner") => !fieldAccess.hidden(key) && !fieldAccess.readOnly(key);
   const columnField: Partial<Record<string, FieldKey>> = { email: "email", owner: "owner", score: "score" };
-  const members = useApi<{ user_id: string | number; name: string; status: string }[]>(canAssign ? "/members/directory" : null);
+  const members = useApi<{ user_id: string | number; name: string; status: string }[]>(canAssign ? "/crm/people" : null);
   const people = (members.data ?? []).filter((item) => item.status === "active").map((item) => ({ id: String(item.user_id), label: item.name }));
   const [assigning, setAssigning] = useState(false);
   const [assignTo, setAssignTo] = useState("none");
   const leadSummary = useApi<LeadSummary>(`/leads/summary?_=1${crmParam}&v=${version}`);
+  // The strip above the list counts what the list shows; the whole pipeline's counts stay above.
+  const shownSummary = useApi<LeadSummary>(filtersActive ? `/leads/summary?${apiFilters}&v=${version}` : null);
+  const stripSummary = filtersActive ? shownSummary.data : leadSummary.data;
   const filterOpts = useApi<{ stages: string[]; sources: string[]; stageCounts: Record<string, number>; sourceCounts: Record<string, number>; owners: { id: string; name: string; count: number }[] }>(`/leads/filter-options?_=1${crmParam}&v=${version}`);
   // The other people whose leads this person sees (a manager's team): one can be picked to filter by.
   const otherOwners = (filterOpts.data?.owners ?? []).filter((item) => item.id !== String(session.user.id));
@@ -640,7 +643,7 @@ export default function LeadsPage() {
       </div>
 
       {/* ── Stats strip ── */}
-      {loaded && !loaded.error && rows.length > 0 && view !== "quality" && leadSummary.data && <LeadQualityBar summary={leadSummary.data} />}
+      {loaded && !loaded.error && rows.length > 0 && view !== "quality" && stripSummary && <LeadQualityBar summary={stripSummary} />}
 
       {!loaded ? (
         <div role="status" className="space-y-px px-6 pt-2">
@@ -658,7 +661,7 @@ export default function LeadsPage() {
         <div className="flex flex-col items-center justify-center gap-2 py-20 text-center">
           <Inbox className="size-8 text-muted-foreground/40" />
           <p className="text-sm font-medium">{filtersActive ? "No leads match" : pages.page === 1 ? "No leads yet" : "End of list"}</p>
-          <p className="text-xs text-muted-foreground">{filtersActive ? "Adjust filters or clear them." : "Add one above, or connect a lead source."}</p>
+          <p className="text-xs text-muted-foreground">{filtersActive ? "Adjust filters or clear them." : canImport ? "Add one above, or connect a lead source." : canWrite ? "Add one above. Lead sources are connected by the owner or an admin." : "Leads show here as they come in."}</p>
           {filtersActive && (
             <button type="button" onClick={resetFilters} className="mt-1 text-xs font-medium text-accent hover:underline">Clear filters</button>
           )}

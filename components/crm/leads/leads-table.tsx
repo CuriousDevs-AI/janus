@@ -168,8 +168,8 @@ export function LeadsTable({
             return (
               <tr key={lead.id} className={cn("group transition-colors hover:bg-surface-2/40", selected && "bg-accent/5")}>
                 <td className="pl-6 pr-2 py-2"><Checkbox checked={selected} aria-label={`Select ${displayName}`} onCheckedChange={(checked) => setSelectedIds((c) => checked ? [...new Set([...c, lead.id])] : c.filter((id) => id !== lead.id))} /></td>
-                <td className="px-3 py-2">
-                  <Link href={`/leads/${lead.id}`} className="block truncate text-[13px] font-medium text-foreground hover:text-accent">{displayName}</Link>
+                <td className="max-w-[260px] px-3 py-2">
+                  <Link href={`/leads/${lead.id}`} title={displayName} className="block truncate text-[13px] font-medium text-foreground hover:text-accent">{displayName}</Link>
                   {lead.company && <span className="block truncate text-[11px] text-muted-foreground">{lead.company}</span>}
                 </td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums text-muted-foreground">{canEditRows ? <EditableValue onClick={() => openEdit(row)}>{fullPhone}</EditableValue> : fullPhone}</td>

@@ -109,7 +109,7 @@ export function ReportView({ report, action, openInBuilder = false, initialView,
         <input type="checkbox" className="size-3 accent-[var(--accent)]" checked={compare} onChange={(event) => setCompare(event.target.checked)} />
         <GitCompareArrows className="size-3" aria-hidden />Compare with last period
       </label>}
-      <span className="ml-auto px-1.5 text-[10px] text-muted-foreground">CSV opens in Excel; Janus can&apos;t make .xlsx files yet{report.source === "ai" ? " · report chosen by the AI, figures by Janus" : ""}</span>
+      <span className="ml-auto px-1.5 text-[10px] text-muted-foreground">Reports download as CSV, which opens in Excel{report.source === "ai" ? " · report chosen by the AI, figures by Janus" : ""}</span>
     </div>
   </div>;
 }

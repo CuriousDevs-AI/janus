@@ -535,7 +535,7 @@ export function RepsCard({ top, onMore }: { top?: number; onMore?: () => void })
           { label: "Speed to lead", numeric: true, definition: "speed_to_lead", cell: (r: RepLine) => minutes(r.speedMedianMinutes) },
           { label: "Calls", numeric: true, definition: "calls", cell: (r: RepLine) => cellLink(r, "calls", "calls", count(r.calls)) },
           { label: "Connected", numeric: true, definition: "connected", cell: (r: RepLine) => r.kind === "unassigned" ? DASH : <>{cellLink(r, "connected", "connected calls", count(r.connected))} <span className="text-xs text-muted-foreground">{pct(r.connectedPct)}</span></> },
-          { label: "On time", numeric: true, definition: "on_time", cell: (r: RepLine) => r.kind === "unassigned" ? DASH : <>{cellLink(r, "on_time", "done on time", `${count(r.onTime)}/${count(r.tasksDue)}`)} <span className="text-xs text-muted-foreground">{pct(r.onTimePct)}</span></> },
+          { label: "On time", numeric: true, definition: "on_time", cell: (r: RepLine) => r.kind === "unassigned" ? DASH : <>{cellLink(r, "tasks_due", "tasks whose time has passed", `${count(r.onTime)}/${count(r.tasksDue)}`)} <span className="text-xs text-muted-foreground">{pct(r.onTimePct)}</span></> },
         ]),
         { label: "Won", numeric: true, definition: "won_value", cell: (r) => cellLink(r, "won", "deals won", valueHidden ? count(r.won) : `${count(r.won)} · ${inr(r.wonValue, true)}`) },
         { label: "Win rate", numeric: true, definition: "win_rate", cell: (r) => pct(r.winRate) },

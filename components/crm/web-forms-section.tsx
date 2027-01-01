@@ -226,7 +226,7 @@ export function WebFormsSection({ canWrite, manageHref, onChanged }: { canWrite:
       {rows.length > 0 && (
         <div className="flex items-center gap-2 bg-accent-muted px-4 py-2.5">
           <ClipboardList className="size-3.5 shrink-0 text-accent" />
-          <p className="text-[12px] text-accent">Forms with 3-4 fields convert 2x better than forms with 6+ fields.</p>
+          <p className="text-[12px] text-accent">Keep a form short: ask only what you need to call back.</p>
         </div>
       )}
 

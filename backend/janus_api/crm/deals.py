@@ -770,6 +770,29 @@ async def apply_update(
     return True
 
 
+async def billing(db: AsyncSession, actor: Actor, deal_id: int) -> schemas.DealBillingOut:
+    """Whether a won deal is invoiced, or waiting in Finance's list of deals to invoice
+    (`overview.deals_to_invoice`, the same rule)."""
+    from janus_api.business.models import BusinessWorkspace
+    from janus_api.finance.overview import deal_invoice
+
+    tenant_id = actor.session.tenant_id
+    deal, *_ = await get(db, actor, deal_id)
+    status = await db.scalar(
+        select(BusinessWorkspace.status).where(
+            BusinessWorkspace.tenant_id == tenant_id,
+            BusinessWorkspace.workspace_type == "finance_accounting",
+        )
+    )
+    finance_on = status == "active"
+    number = await deal_invoice(db, tenant_id, deal.id)
+    return schemas.DealBillingOut(
+        financeOn=finance_on,
+        invoiceNumber=number,
+        waiting=finance_on and deal.stage == "won" and number is None,
+    )
+
+
 async def events(
     db: AsyncSession, actor: Actor, deal_id: int, before_id: int | None, limit: int
 ) -> list[schemas.DealEvent]:

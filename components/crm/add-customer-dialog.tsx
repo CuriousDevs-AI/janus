@@ -41,7 +41,7 @@ export function AddCustomerDialog({
   const session = useSession();
   const { crms, multiCrm, selectedId } = useCrmContext();
   const canAssign = can(session, "leads:assign");
-  const people = useApi<{ user_id: string | number; name: string; status?: string }[]>(open && canAssign ? "/members/directory" : null);
+  const people = useApi<{ user_id: string | number; name: string; status?: string }[]>(open && canAssign ? "/crm/people" : null);
   const allTags = useApi<CrmTag[]>(open ? "/tags" : null);
   const [crmId, setCrmId] = React.useState("");
   const [ownerId, setOwnerId] = React.useState("me");

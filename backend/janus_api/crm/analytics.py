@@ -755,8 +755,12 @@ def _due_day_end(c: Ctx) -> Any:
 
 
 def tasks_due_ids(c: Ctx) -> IdSet:
+    """Planned work whose due time has passed: what is still to come is neither on time nor late."""
     return select(Activity.id).where(
-        *activity_where(c), Activity.kind != "note", *_window(Activity.due_at, c)
+        *activity_where(c),
+        Activity.kind != "note",
+        *_window(Activity.due_at, c),
+        Activity.due_at < c.now,
     )
 
 

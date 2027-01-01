@@ -32,7 +32,7 @@ export function AddLeadDialog({ open, onOpenChange, onAdded }: { open: boolean; 
   // One key per lead being added: a retry after a lost answer returns the same lead, not a copy.
   const [key, setKey] = React.useState(() => crypto.randomUUID());
   const canAssign = can(session, "leads:assign");
-  const people = useApi<{ user_id: string | number; name: string; status: string }[]>(open && canAssign ? "/members/directory" : null);
+  const people = useApi<{ user_id: string | number; name: string; status: string }[]>(open && canAssign ? "/crm/people" : null);
   const chosenCrm = selectedId ?? crmId;
   const [form, setForm] = React.useState(empty);
   const [saving, setSaving] = React.useState(false);

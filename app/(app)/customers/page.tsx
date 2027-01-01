@@ -325,7 +325,7 @@ export default function CustomersPage() {
 
   const [bulkAction, setBulkAction] = useState<null | "assign" | "tag" | "archive">(null);
   const [bulkValue, setBulkValue] = useState("");
-  const members = useApi<{ user_id: string | number; name: string; status: string }[]>(canAssign ? "/members/directory" : null);
+  const members = useApi<{ user_id: string | number; name: string; status: string }[]>(canAssign ? "/crm/people" : null);
 
   async function applyBulk() {
     if (!selectedIds.size || !bulkAction) return;

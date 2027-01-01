@@ -207,6 +207,7 @@ export function ActivityForm({
   contactId: fixedContactId,
   onSaved,
   activity,
+  startLogged = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -215,6 +216,8 @@ export function ActivityForm({
   contactId: string;
   onSaved?: () => void;
   activity?: Activity | null;
+  /** Opens on writing down a call that happened, not planning one. */
+  startLogged?: boolean;
 }) {
   const editing = !!activity;
   const needsContactPicker = !fixedContactId && !editing;
@@ -222,7 +225,7 @@ export function ActivityForm({
   const canGive = can(session, "leads:read_team") || can(session, "leads:read_all");
   const [start] = useState(() => inputsOf(activity));
   const startKind: ActivityKind = activity?.kind ?? "call";
-  const startMode: "log" | "plan" = activity?.completedAt ? "log" : "plan";
+  const startMode: "log" | "plan" = activity?.completedAt || startLogged ? "log" : "plan";
 
   const [kind, setKind] = useState<ActivityKind>(startKind);
   const [mode, setMode] = useState<"log" | "plan">(startMode);
@@ -238,7 +241,7 @@ export function ActivityForm({
   const [location, setLocation] = useState(start.location);
   const [assignee, setAssignee] = useState(start.assignee);
   const [busy, setBusy] = useState(false);
-  const people = useApi<{ user_id: string; name: string }[]>(open && canGive && mode === "plan" ? "/members/directory" : null);
+  const people = useApi<{ user_id: string; name: string }[]>(open && canGive && mode === "plan" ? "/crm/people" : null);
   const logging = kind === "note" || mode === "log";
   const [contactSearch, setContactSearch] = useState("");
   const [pickedContactId, setPickedContactId] = useState("");

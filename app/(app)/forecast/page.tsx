@@ -162,7 +162,7 @@ export default function ForecastPage() {
         ) : <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
           <MetricCard label="Target" value={targetVal > 0 ? formatCurrencyINR(targetVal) : "Not set"} delta={targetVal > 0 ? TARGET_OF[f?.targetOf ?? ""] : undefined} />
           <MetricCard label="Won to date" value={formatCurrencyINR(wonVal)} delta={targetVal > 0 ? `${attainPct}% of target` : undefined} />
-          <MetricCard label="Commit" value={formatCurrencyINR(Number(f?.commit ?? 0))} delta="Won + deals marked Commit" />
+          <MetricCard label="Commit" value={formatCurrencyINR(Number(f?.commit ?? 0))} delta="Won + deals in Commit, marked or by their stage" />
           <MetricCard label="Best case" value={formatCurrencyINR(Number(f?.bestCase ?? 0))} delta="Commit + deals marked Best case" />
           <MetricCard label="Weighted pipeline" value={formatCurrencyINR(pipelineVal)} delta="Closing this month × stage chance" />
           <MetricCard label="Gap to target" value={targetVal <= 0 ? "—" : Number(f?.gap ?? 0) <= 0 ? "On track" : formatCurrencyINR(Number(f?.gap ?? 0))}

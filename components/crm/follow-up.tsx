@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { api, message } from "@/lib/api/client";
 import { companyDay, formatDate } from "@/lib/format";
+import { notSunday } from "@/lib/crm/follow-up-days";
 
 export type LeadNote = { id: string; body: string; author: string | null; nextFollowUpOn: string | null; createdAt: string };
 
@@ -15,7 +16,7 @@ const todayIst = () => companyDay();
 const inDays = (days: number) => companyDay(new Date(), days);
 /** Whole days between two calendar days (YYYY-MM-DD). */
 const dayGap = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
-const choices: [string, () => string | null][] = [["Tomorrow", () => inDays(1)], ["In 3 days", () => inDays(3)], ["Next week", () => inDays(7)], ["No date", () => null]];
+const choices: [string, () => string | null][] = [["Tomorrow", () => inDays(1)], ["In 3 days", () => notSunday(inDays(3))], ["Next week", () => inDays(7)], ["No date", () => null]];
 
 /** A follow-up date that is tomorrow, today, or has passed: a heads-up, not a missed call. */
 export const isDue = (day: string | null | undefined) => Boolean(day && day <= inDays(1));
@@ -36,7 +37,7 @@ export function followUpWords(day: string) {
  */
 export function FollowUpBox({ leadId, onSaved }: { leadId: string; onSaved: () => void }) {
   const [body, setBody] = React.useState("");
-  const [next, setNext] = React.useState<string | null>(() => inDays(3));
+  const [next, setNext] = React.useState<string | null>(() => notSunday(inDays(3)));
   const [saving, setSaving] = React.useState(false);
   async function save() {
     setSaving(true);
@@ -49,7 +50,7 @@ export function FollowUpBox({ leadId, onSaved }: { leadId: string; onSaved: () =
   }
   return <section className="rounded-xl border border-accent/30 bg-accent/5 p-5 shadow-sm">
     <div className="flex items-center gap-2"><CalendarClock className="size-4 text-accent" /><h2 className="text-base font-semibold text-accent">Log a follow-up</h2></div>
-    <p className="mt-1 text-xs text-muted-foreground">What was said on the call or meeting, and when to follow up next.</p>
+    <p className="mt-1 text-xs text-muted-foreground">What happened, and when to follow up next. This is a note: to count a call, log it under Activities.</p>
     <Textarea aria-label="What happened" value={body} onChange={(event) => setBody(event.target.value)} maxLength={2000} className="mt-3 min-h-20 text-sm" placeholder="Spoke to the buyer. They want a quote for 500 cartons by Friday." />
     <div className="mt-3 flex flex-wrap items-center gap-2">
       <span className="text-xs text-muted-foreground">Next follow-up</span>

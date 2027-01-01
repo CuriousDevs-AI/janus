@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 import type { QuoteDocument, QuoteParty } from "@/lib/api/quotes-types";
-import { formatDay, rupees } from "@/lib/api/quotes-types";
+import { SUPPLY_TYPES, formatDay, rupees } from "@/lib/api/quotes-types";
 import { formatPhone } from "@/lib/phone";
 
 function Party({ title, party }: { title: string; party: Partial<QuoteParty> & { pan?: string } }) {
@@ -12,7 +12,7 @@ function Party({ title, party }: { title: string; party: Partial<QuoteParty> & {
       {party.company && party.name && <p>{party.name}</p>}
       {party.address && <p className="break-words">{party.address}</p>}
       {place.trim() && <p>{place.trim()}{party.stateCode ? ` (${party.stateCode})` : ""}</p>}
-      <p>GSTIN: {party.gstin || <span className="text-black/50">not recorded</span>}</p>
+      {party.gstin && <p>GSTIN: {party.gstin}</p>}
       {party.pan && <p>PAN: {party.pan}</p>}
       {(party.phone || party.email) && <p className="break-words">{[formatPhone(party.phone), party.email].filter(Boolean).join(" · ")}</p>}
     </div>
@@ -51,7 +51,8 @@ export function QuoteDocumentView({ doc, draft }: { doc: QuoteDocument; draft?: 
           <p>Date: {doc.issuedOn ? formatDay(doc.issuedOn) : "Not sent yet"}</p>
           {doc.validUntil && <p>Valid until: {formatDay(doc.validUntil)}</p>}
           {doc.pos.label && <p>Place of supply: {doc.pos.label}</p>}
-          <p className="text-black/60">{doc.supplyLabel}</p>
+          {/* Only a supply with its own rules (SEZ, export) is worth saying to the customer. */}
+          {doc.supplyLabel !== SUPPLY_TYPES.b2b && doc.supplyLabel !== SUPPLY_TYPES.b2c && <p className="text-black/60">{doc.supplyLabel}</p>}
         </div>
       </header>
 

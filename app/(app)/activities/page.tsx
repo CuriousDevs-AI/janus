@@ -8,15 +8,17 @@ import {
   Sun, Sunrise, CalendarDays, ChevronLeft, ChevronRight,
   PhoneCall, MessageSquare, RotateCcw, X,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { APIError, api, message } from "@/lib/api/client";
 import { useApi } from "@/lib/api/use-api";
 import { istDay as istDayAfter, istToIso, istWeekday } from "@/lib/today";
 import { useSession } from "@/components/auth/session-provider";
-import type { Activity, ActivityKind, ActivityBucket, ActivitySummary, ActivityTeamMember } from "@/lib/api/types";
+import type { Activity, ActivityKind, ActivityBucket, ActivitySummary, ActivityTeamMember, Lead } from "@/lib/api/types";
 import { ActivityForm } from "@/components/crm/activity-form";
 import { QuickAddBar } from "@/components/crm/quick-add-bar";
+import { NewLeadsToCall } from "@/components/crm/new-leads-to-call";
 import { PageHeader } from "@/components/shared/page-header";
 import { EmptyState } from "@/components/shared/empty-state";
 import { MetricCard } from "@/components/shared/metric-card";
@@ -214,6 +216,7 @@ export default function ActivitiesPage() {
   const crmFilter = multiCrm && crmId ? crmId : "all";
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [logOpen, setLogOpen] = useState(false);
+  const [callLead, setCallLead] = useState<Lead | null>(null);
   const [showDone, setShowDone] = useState(false);
   const [showWithdrawn, setShowWithdrawn] = useState(false);
   const [drawerActivity, setDrawerActivity] = useState<Activity | null>(null);
@@ -315,12 +318,12 @@ export default function ActivitiesPage() {
 
       {/* Summary strip */}
       <div className="grid grid-cols-3 gap-3 px-6 pb-3 md:grid-cols-6">
-        <MetricCard label="Overdue" value={String(counts.overdue)} className={counts.overdue > 0 ? "border-danger/30" : ""} />
-        <MetricCard label="Today" value={String(counts.today)} />
-        <MetricCard label="This Week" value={String(counts.upcoming)} />
-        <MetricCard label="Later" value={String(counts.later)} />
-        <MetricCard label="No Date" value={String(counts.noDate)} />
-        <MetricCard label="Done Today" value={String(counts.doneToday)} className={counts.doneToday > 0 ? "border-success/30" : ""} />
+        <MetricCard label="Overdue" skeleton={!summary.data && !summary.error} value={summary.data ? String(counts.overdue) : "—"} className={counts.overdue > 0 ? "border-danger/30" : ""} />
+        <MetricCard label="Today" skeleton={!summary.data && !summary.error} value={summary.data ? String(counts.today) : "—"} />
+        <MetricCard label="This Week" skeleton={!summary.data && !summary.error} value={summary.data ? String(counts.upcoming) : "—"} />
+        <MetricCard label="Later" skeleton={!summary.data && !summary.error} value={summary.data ? String(counts.later) : "—"} />
+        <MetricCard label="No Date" skeleton={!summary.data && !summary.error} value={summary.data ? String(counts.noDate) : "—"} />
+        <MetricCard label="Done Today" skeleton={!summary.data && !summary.error} value={summary.data ? String(counts.doneToday) : "—"} className={counts.doneToday > 0 ? "border-success/30" : ""} />
       </div>
 
       {/* Tab bar + filters */}
@@ -370,6 +373,11 @@ export default function ActivitiesPage() {
       {/* Content area */}
       <div className="flex-1 overflow-auto">
         {(tab === "my_day" || tab === "board") && canWrite && <QuickAddBar onAdded={reloadAll} />}
+        {tab === "my_day" && !focusBucket && !searchQuery && (kindFilter === "all" || kindFilter === "call") && (
+          <div className="px-6 pt-4">
+            <NewLeadsToCall mine={scope === "mine"} crmId={multiCrm && crmFilter !== "all" ? crmFilter : null} refreshKey={calendarKey} onLog={canWrite ? setCallLead : null} />
+          </div>
+        )}
         {tab === "my_day" && (
           <MyDayView
             bucketData={bucketData}
@@ -417,6 +425,9 @@ export default function ActivitiesPage() {
         contactId=""
         onSaved={reloadAll}
       />
+      {callLead && (
+        <ActivityForm key={`call-${callLead.id}`} open onOpenChange={(o) => { if (!o) setCallLead(null); }} contactId={callLead.customerId} leadId={callLead.id} startLogged onSaved={reloadAll} />
+      )}
       <ActivityDrawer
         activity={drawerActivity}
         onClose={() => setDrawerActivity(null)}
@@ -1590,7 +1601,7 @@ function CalendarItem({ activity: a, onOpen, compact }: { activity: Activity; on
 
 function TeamView({ data, loading }: { data: ActivityTeamMember[]; loading: boolean }) {
   if (loading) return <div className="p-6 text-sm text-muted-foreground">Loading team data...</div>;
-  if (data.length === 0) return <EmptyState icon={Users} title="No team data" description="Team stats appear when your team has activities" />;
+  if (data.length === 0) return <EmptyState icon={Users} title="No team data" description="Your team shows here once they have activities or new leads to call" />;
 
   return (
     <div className="px-6 py-4">
@@ -1599,6 +1610,7 @@ function TeamView({ data, loading }: { data: ActivityTeamMember[]; loading: bool
           <thead>
             <tr className="border-b border-border bg-surface-2">
               <th className="px-3 py-2 text-left font-semibold">Rep</th>
+              <th className="px-3 py-2 text-right font-semibold">New Leads to Call</th>
               <th className="px-3 py-2 text-right font-semibold">Open</th>
               <th className="px-3 py-2 text-right font-semibold">Overdue</th>
               <th className="px-3 py-2 text-right font-semibold">Done Today</th>
@@ -1611,6 +1623,7 @@ function TeamView({ data, loading }: { data: ActivityTeamMember[]; loading: bool
             {data.map((m) => (
               <tr key={m.userId} className="border-b border-border last:border-0 hover:bg-surface-2/50">
                 <td className="px-3 py-2 font-medium">{m.userName}</td>
+                <td className={cn("px-3 py-2 text-right", m.toContact > 0 && "font-medium text-warning")}>{m.toContact > 0 ? <Link href={`/leads?stage=new&notContacted=1&owner=${m.userId}&workspace=crm-sales`} className="hover:underline">{m.toContact}</Link> : 0}</td>
                 <td className="px-3 py-2 text-right">{m.open}</td>
                 <td className={cn("px-3 py-2 text-right", m.overdue > 0 && "text-danger font-medium")}>{m.overdue}</td>
                 <td className="px-3 py-2 text-right">{m.doneToday}</td>
@@ -1930,7 +1943,7 @@ function BulkBar({ ids, canAssign, onClear, onDone }: { ids: string[]; canAssign
   const [mode, setMode] = useState<null | "reschedule" | "reassign">(null);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
-  const people = useApi<{ user_id: string | number; name: string; status: string }[]>(mode === "reassign" ? "/members/directory" : null);
+  const people = useApi<{ user_id: string | number; name: string; status: string }[]>(mode === "reassign" ? "/crm/people" : null);
   async function send(action: "complete" | "reschedule" | "reassign") {
     setBusy(true);
     try {

@@ -363,7 +363,7 @@ def action_in(question: str) -> ReportAction | None:
 ACTION_TEXT: dict[str, str] = {
     "csv": "Here is “{title}” again. It is downloading as a CSV file; the buttons under it"
     " download or copy it again.",
-    "excel": "Janus can't make .xlsx files yet, so “{title}” is downloading as a CSV file,"
+    "excel": "Reports download as CSV, not .xlsx: “{title}” is downloading as a CSV file,"
     " which opens in Excel.",
     "chart": "Here is “{title}” as a chart.",
     "copy": "Here is “{title}” again. Use Copy table under it to copy it.",

@@ -83,6 +83,40 @@ def install_errors(app: FastAPI) -> None:
         )
 
 
+# Fields whose rule is clearer said whole than built from its parts.
+_FIELD_RULES = {
+    "pin": "The PIN code must be 6 digits.",
+    "pincode": "The PIN code must be 6 digits.",
+}
+
+
+def _field_problem(field: str, kind: str, ctx: dict[str, object]) -> str:
+    """What is wrong with one field, in words: "Name is needed.", "Name is too long (200
+    characters at most)."; a rule with no plain words of its own says which field to check."""
+    name = re.sub(r"(?<!^)(?=[A-Z])", " ", field).replace("_", " ").lower()
+    label = name[:1].upper() + name[1:]
+    if kind == "missing" or (kind == "string_too_short" and ctx.get("min_length") == 1):
+        return f"{label} is needed."
+    if field in _FIELD_RULES and kind.startswith("string_"):
+        return _FIELD_RULES[field]
+    if kind == "string_too_short":
+        return f"{label} is too short ({ctx.get('min_length')} characters at least)."
+    if kind == "string_too_long":
+        return f"{label} is too long ({ctx.get('max_length')} characters at most)."
+    if kind == "string_pattern_mismatch":
+        return f"{label} is not in the right format."
+    limits = {
+        "greater_than": ("more than", "gt"),
+        "greater_than_equal": ("at least", "ge"),
+        "less_than": ("less than", "lt"),
+        "less_than_equal": ("at most", "le"),
+    }
+    if kind in limits:
+        words, key = limits[kind]
+        return f"{label} must be {words} {ctx.get(key)}."
+    return f"Check {name}."
+
+
 def _first_problem(error: RequestValidationError) -> dict[str, object]:
     """The first thing wrong with a request, in words the screen can show: a validator's own
     sentence (a ValueError it raised), else which field to check. The input is never echoed."""
@@ -97,7 +131,7 @@ def _first_problem(error: RequestValidationError) -> dict[str, object]:
     if first.get("type") == "value_error":
         message = str(first.get("msg", "")).removeprefix("Value error, ")
     elif field:
-        message = f"Check {re.sub(r'(?<!^)(?=[A-Z])', ' ', field).replace('_', ' ').lower()}."
+        message = _field_problem(field, str(first.get("type", "")), first.get("ctx") or {})
     else:
         message = "Check what you entered and try again."
     body: dict[str, object] = {"code": "validation_error", "message": message}

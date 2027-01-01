@@ -6,6 +6,7 @@ import {
   RefreshCw, Loader2, Search, CalendarClock, LayoutGrid, List, Settings2, ArrowUpDown,
   Eye, MoreHorizontal, Pencil, X, SlidersHorizontal, Clock, Plus, UserPlus, CalendarDays,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { can } from "@/lib/permissions";
 import { useApi } from "@/lib/api/use-api";
@@ -76,6 +77,7 @@ function useLocalPref<T extends string>(key: string, fallback: T): [T, (v: T) =>
 }
 
 export default function DealsPage() {
+  const router = useRouter();
   const session = useSession();
   // A role that hides the deal value sees counts, never money (the server sends none).
   const valueHidden = useFieldAccess().hidden("amount");
@@ -156,7 +158,7 @@ export default function DealsPage() {
   async function move(deal: Deal, stage: string) {
     if (!canWrite || busy) return;
     setBusy(true);
-    const asked = await moveDealStage(deal, stage, stageMap.get(stage)?.label ?? stage, () => setLosing(deal));
+    const asked = await moveDealStage(deal, stage, stageMap.get(stage)?.label ?? stage, () => setLosing(deal), (href) => router.push(href));
     setBusy(false);
     if (asked) reload();
   }
@@ -508,7 +510,7 @@ function DealsTable({
   const [bulkValue, setBulkValue] = useState("");
   const [bulkLost, setBulkLost] = useState<{ category: LostCategory | ""; note: string }>({ category: "", note: "" });
   const [saving, setSaving] = useState(false);
-  const people = useApi<Member[]>(canAssign ? "/members/directory" : null);
+  const people = useApi<Member[]>(canAssign ? "/crm/people" : null);
   const pageKey = `${listKey}|${pages.after}|${version}`;
 
   useEffect(() => {

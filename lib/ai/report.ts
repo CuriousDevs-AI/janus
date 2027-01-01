@@ -143,7 +143,7 @@ export function actedText(report: Report, action: ReportAction): string {
   if (action === "chart" && !report.chart) return `“${report.title}” has no chart: it is a list, not figures to draw. Here is the table.`;
   return {
     csv: `Here is “${report.title}” again. It is downloading as a CSV file; the buttons under it download or copy it again.`,
-    excel: `Janus can't make .xlsx files yet, so “${report.title}” is downloading as a CSV file, which opens in Excel.`,
+    excel: `Reports download as CSV, not .xlsx: “${report.title}” is downloading as a CSV file, which opens in Excel.`,
     chart: `Here is “${report.title}” as a chart.`,
     copy: `Here is “${report.title}” again. Use Copy table under it to copy it.`,
   }[action];

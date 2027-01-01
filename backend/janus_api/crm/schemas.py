@@ -497,6 +497,21 @@ class DealOut(BaseModel):
     updatedAt: datetime
 
 
+class OwnerChoice(BaseModel):
+    user_id: str
+    name: str
+    status: str = "active"
+
+
+class DealBillingOut(BaseModel):
+    """Where a won deal stands with Finance, for the people selling it: no amounts."""
+
+    # Finance & Accounting is switched on, so a won deal waits in its list of deals to invoice.
+    financeOn: bool
+    invoiceNumber: str | None = None
+    waiting: bool = False
+
+
 class DealEvent(BaseModel):
     id: str
     action: str
@@ -821,6 +836,8 @@ class ActivityTeamMemberOut(BaseModel):
     doneWeek: int = 0
     completionPct: int = 0
     callsConnected: int = 0
+    # New leads of theirs nobody has called, messaged or written a note on.
+    toContact: int = 0
 
 
 # ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useEffect, useCallback } from "react";
-import { Building2, FileSpreadsheet, Keyboard, LayoutGrid, NotebookPen, Plus } from "lucide-react";
+import { Building2, FileSpreadsheet, FileText, Handshake, Keyboard, LayoutGrid, NotebookPen, Plus, UserRound } from "lucide-react";
 import { businessHome, portfolioHome } from "@/lib/company/company";
 import { useRouter } from "next/navigation";
 import { useUIStore } from "@/lib/stores/ui-store";
@@ -38,6 +38,11 @@ function matchWords(value: string, search: string) {
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.every((word) => text.includes(word))) return 0;
   return text.startsWith(words[0] ?? "") ? 1 : 0.5;
+}
+
+/** CRM & Sales is switched off for this company, so its records cannot be opened. */
+function crmOff(spaces: Array<{ type: string; status: string }> | undefined) {
+  return spaces?.some((space) => space.type === "crm_sales" && space.status !== "active") ?? false;
 }
 
 function isInputFocused() {
@@ -80,6 +85,23 @@ export function CommandPalette() {
     .map((item) => ({ ...item, items: allowed(getNavSectionsForWorkspace(item.id as WorkspaceId) ?? []).flatMap((section) => section.items) }))
     .filter((item) => item.items.length > 0);
 
+  // Customers, deals and quotes by name or number, for people who may open CRM & Sales.
+  const [typed, setTyped] = React.useState("");
+  const [asked, setAsked] = React.useState("");
+  useEffect(() => { const t = setTimeout(() => setAsked(typed.trim()), 250); return () => clearTimeout(t); }, [typed]);
+  const [wasOpen, setWasOpen] = React.useState(open);
+  if (wasOpen !== open) { setWasOpen(open); setTyped(""); setAsked(""); }
+  const searching = open && !held && asked.length >= 2 && can(session, "leads:read_own") && !crmOff(switchedOn.data);
+  const q = encodeURIComponent(asked.slice(0, 80));
+  const customers = useApi<Array<{ contactId: string; name: string }>>(searching ? `/customers?limit=5&q=${q}` : null);
+  const deals = useApi<Array<{ id: string; name: string; customerName: string }>>(searching ? `/deals?limit=5&q=${q}` : null);
+  const quotes = useApi<{ items: Array<{ id: string; number: string }> }>(searching ? `/quotes?limit=5&q=${q}` : null);
+  const records = !searching ? [] : [
+    ...(customers.data ?? []).map((c) => ({ key: `customer-${c.contactId}`, icon: UserRound, label: c.name || "Unnamed customer", detail: "Customer", href: `/customers/${c.contactId}?workspace=crm-sales` })),
+    ...(deals.data ?? []).map((d) => ({ key: `deal-${d.id}`, icon: Handshake, label: d.name, detail: `Deal · ${d.customerName}`, href: `/deals/${d.id}?workspace=crm-sales` })),
+    ...(quotes.data?.items ?? []).map((item) => ({ key: `quote-${item.id}`, icon: FileText, label: item.number, detail: "Quote", href: `/quotes/${item.id}?workspace=crm-sales` })),
+  ];
+
   const go = useCallback((href: string) => { setOpen(false); router.push(href); }, [setOpen, router]);
 
   useEffect(() => {
@@ -111,9 +133,17 @@ export function CommandPalette() {
         <DialogContent className="p-0">
           <DialogTitle className="sr-only">Go to a page in {workspace.name} or another workspace</DialogTitle>
           <Command filter={matchWords}>
-            <CommandInput placeholder="Type a command or search…" />
+            <CommandInput placeholder="A page, customer, deal or quote…" value={typed} onValueChange={setTyped} />
             <CommandList>
               <CommandEmpty>No results found.</CommandEmpty>
+              {/* Found by the server (a phone or quote number matches too), so each carries the typed text and always fits. */}
+              {records.length > 0 && <CommandGroup heading="Customers, deals and quotes">
+                {records.map((record) => (
+                  <CommandItem key={record.key} value={`${typed} ${record.key}`} onSelect={() => go(record.href)}>
+                    <record.icon className="size-4" /><span className="truncate">{record.label}</span><span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{record.detail}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>}
               {/* Adding leads belongs to CRM & Sales: offered there only, to people who may. */}
               {canWriteLeads && workspaceId === "crm-sales" && !held && <CommandGroup heading="Quick actions">
                 <CommandItem onSelect={() => { go("/leads?workspace=crm-sales&add=lead"); }}>

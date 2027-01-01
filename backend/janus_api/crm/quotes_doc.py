@@ -422,7 +422,9 @@ def _party_lines(party: dict[str, Any] | None) -> list[str]:
     code = party.get("stateCode")
     if code:
         lines.append(f"State code: {code}")
-    lines.append(f"GSTIN: {party.get('gstin') or 'not recorded'}")
+    # Left out when there is none: "not recorded" is Janus's note to the seller, not the buyer's.
+    if party.get("gstin"):
+        lines.append(f"GSTIN: {party['gstin']}")
     if party.get("pan"):
         lines.append(f"PAN: {party['pan']}")
     contact = " | ".join(p for p in (phone_shown(party.get("phone")), party.get("email")) if p)
@@ -462,7 +464,9 @@ def render_pdf(doc: dict[str, Any], sha: str | None) -> bytes:
         meta.append(f"Valid until: {_date(doc['validUntil'])}")
     if doc.get("pos", {}).get("label"):
         meta.append(f"Place of supply: {doc['pos']['label']}")
-    meta.append(f"Supply: {doc.get('supplyLabel')}")
+    # Only a supply with its own rules (SEZ, export) is worth saying to the customer.
+    if doc.get("supplyLabel") not in (gst.SUPPLY_TYPES["b2b"], gst.SUPPLY_TYPES["b2c"]):
+        meta.append(f"Supply: {doc.get('supplyLabel')}")
     y = pdf.get_y() + 1
     pdf.set_xy(pdf.l_margin + width * 0.55, y)
     pdf.multi_cell(width * 0.45, 4.2, _t("\n".join(meta)), align="R")

@@ -1,4 +1,5 @@
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from sqlalchemy import text
@@ -422,3 +423,56 @@ async def test_each_reassignment_is_on_the_lead_and_the_journey_from_whom_to_who
         await client.get(f"/v1/contacts/{leads[0]['customerId']}/journey", headers=owner.headers)
     ).json()
     assert "Reassigned from Owner to Member" in [e["detail"] for e in journey]
+
+
+async def test_new_leads_nobody_called_show_in_the_team_and_counts_follow_the_filters(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    for n in range(3):
+        made = await client.post(
+            "/v1/leads",
+            headers={**owner.headers, **_key(f"call-{n}")},
+            json={"name": f"Lead {n}", "phone": f"987654322{n}"},
+        )
+        assert made.status_code == 201, made.text
+    lead = made.json()
+
+    # No activities at all, and still on the team list with the leads to call.
+    team = (await client.get("/v1/activities/team", headers=owner.headers)).json()
+    assert [(m["userId"], m["toContact"], m["open"]) for m in team] == [(str(owner.user_id), 3, 0)]
+
+    # A call planned for later today is neither on time nor late yet.
+    later = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
+    planned = await client.post(
+        "/v1/activities",
+        headers=owner.headers,
+        json={
+            "kind": "call",
+            "subject": "Ring",
+            "leadId": lead["id"],
+            "dueAt": later,
+            "contactId": lead["customerId"],
+        },
+    )
+    assert planned.status_code == 201, planned.text
+    reps = (await client.get("/v1/crm/analytics/reps", headers=owner.headers)).json()["rows"]
+    mine = next(r for r in reps if r["ownerId"] == str(owner.user_id))
+    assert (mine["tasksDue"], mine["onTime"], mine["onTimePct"]) == (0, 0, None)
+
+    every = (await client.get("/v1/leads/summary", headers=owner.headers)).json()
+    some = (await client.get("/v1/leads/summary?q=Lead%202", headers=owner.headers)).json()
+    assert (every["total"], some["total"]) == (3, 1)
+
+
+async def test_a_wrong_field_says_what_is_wrong(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    long = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, **_key("long")},
+        json={"name": "x" * 500, "phone": "9876543210"},
+    )
+    assert long.status_code == 422
+    assert long.json()["error"]["message"].startswith("Name is too long (")

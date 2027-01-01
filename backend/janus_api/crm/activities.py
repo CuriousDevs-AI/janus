@@ -34,7 +34,7 @@ from janus_api.core.security import now
 from janus_api.crm import background, crm_access, field_security, schemas
 from janus_api.crm.analytics import CONNECTED_OUTCOMES
 from janus_api.crm.models import Activity, Contact, Deal, Lead
-from janus_api.crm.service import visible_owners
+from janus_api.crm.service import not_contacted_where, visible_owners
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -766,8 +766,26 @@ async def team_stats(
             .order_by(User.name)
         )
     ).all()
+    # New leads nobody has contacted, by owner: someone with leads to call and no activities yet
+    # belongs on the list too.
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    waiting = (
+        await db.execute(
+            select(Lead.owner_id, User.name, func.count(Lead.id))
+            .join(User, User.id == Lead.owner_id)
+            .where(*scope.leads(), *not_contacted_where())
+            .group_by(Lead.owner_id, User.name)
+        )
+    ).all()
+    to_contact = {int(owner): int(n) for owner, _, n in waiting}
+    have = {int(r.assigned_to) for r in rows}
+    new_people = [
+        schemas.ActivityTeamMemberOut(userId=str(owner), userName=name, toContact=int(n))
+        for owner, name, n in waiting
+        if int(owner) not in have
+    ]
 
-    return [
+    members = [
         schemas.ActivityTeamMemberOut(
             userId=str(r.assigned_to),
             userName=r.name,
@@ -777,9 +795,11 @@ async def team_stats(
             doneWeek=r.done_week,
             completionPct=round(r.completed / r.total * 100) if r.total > 0 else 0,
             callsConnected=r.calls_connected,
+            toContact=to_contact.get(int(r.assigned_to), 0),
         )
         for r in rows
     ]
+    return sorted([*members, *new_people], key=lambda m: m.userName.lower())
 
 
 async def _can_write(

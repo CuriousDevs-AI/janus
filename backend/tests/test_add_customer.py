@@ -108,6 +108,12 @@ async def test_reps_add_for_themselves_and_managers_pick_the_owner(
     people = (await client.get("/v1/members/directory", headers=owner.headers)).json()
     rep_id = next(str(p["user_id"]) for p in people if p["name"] == "Member")
 
+    # The list offered is who the server takes: the whole company for the owner, only oneself here.
+    everyone = (await client.get("/v1/crm/people", headers=owner.headers)).json()
+    assert {p["user_id"] for p in everyone} == {str(owner.user_id), rep_id}
+    only_self = (await client.get("/v1/crm/people", headers=rep)).json()
+    assert [p["user_id"] for p in only_self] == [rep_id]
+
     refused = await client.post(
         "/v1/customers",
         headers={**rep, **_key("r1")},

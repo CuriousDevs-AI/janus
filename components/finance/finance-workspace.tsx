@@ -3177,6 +3177,7 @@ function OverviewView() {
       {invoices.length === 0 ? (
         <Card><CardContent className="p-6 text-sm text-muted-foreground">No invoices yet. Create the first one from Invoices. Finance figures start at zero for a new company.</CardContent></Card>
       ) : null}
+      <DealsToInvoiceCard />
       <div className="grid gap-3 sm:grid-cols-4">
         <Kpi label="Revenue (ex-GST)" value={money(pnl.netSales)} detail={`${live.length} invoices`} href={to("income")} />
         <Kpi label="Profit" value={money(pnl.profit)} detail={pnl.margin !== null ? `${pnl.margin}% margin` : undefined} tone={pnl.profit < 0 ? "warning" : undefined} href={to("profit-loss")} />
@@ -3216,6 +3217,31 @@ function OverviewView() {
       <PayrollOverviewCard />
       <p className="text-xs text-muted-foreground">Revenue is ex-GST from non-cancelled invoices. Outstanding subtracts payments and approved credit notes. Cash position includes all bank movements.</p>
     </>
+  );
+}
+
+/** Deals Sales has won and nobody has invoiced: how Finance hears of a win, without CRM access. */
+function DealsToInvoiceCard() {
+  const session = useSession();
+  const deals = useApi<DealToInvoice[]>(can(session, "billing:manage") ? "/finance/deals?limit=50" : null);
+  const rows = deals.data ?? [];
+  if (deals.error) return <p role="alert" className="text-sm text-danger">Won deals to invoice could not be read: {deals.error}</p>;
+  if (!rows.length) return null;
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
+        <CardTitle className="flex items-center gap-2 text-base">Won deals to invoice <Badge variant="warning">{rows.length === 50 ? "50+" : rows.length}</Badge></CardTitle>
+      </CardHeader>
+      <CardContent className="grid gap-2 text-sm">
+        {rows.slice(0, 5).map((deal) => (
+          <div key={deal.id} className="flex flex-wrap items-center justify-between gap-3 border border-border px-3 py-2">
+            <span className="min-w-0"><span className="block truncate font-medium">{deal.name}</span><span className="block truncate text-xs text-muted-foreground">{deal.company || deal.customerName}</span></span>
+            <span className="flex items-center gap-3"><span className="tabular-nums">{money(Number(deal.amount))}</span><Button size="sm" variant="outline" asChild><Link href={workspaceHref("finance-accounting", "invoices", { deal: deal.id })}>Raise invoice</Link></Button></span>
+          </div>
+        ))}
+        {rows.length > 5 && <p className="text-xs text-muted-foreground">The newest 5 are shown. New invoice, under Invoices, finds the rest by deal or customer.</p>}
+      </CardContent>
+    </Card>
   );
 }
 

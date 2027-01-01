@@ -233,7 +233,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
   const tags = useApi<CrmTag[]>(`/leads/${id}/tags`);
   const score = useApi<LeadScore>(`/leads/${id}/score`);
   // The people a lead can be handed to: only loaded for those who may assign leads.
-  const directory = useApi<{ user_id: string; name: string }[]>(can(session, "leads:assign") ? "/members/directory" : null);
+  const directory = useApi<{ user_id: string; name: string }[]>(can(session, "leads:assign") ? "/crm/people" : null);
   // Opened here: kept (name, phone, requirement, stage, latest notes) in this person's offline lists.
   React.useEffect(() => { if (lead.data) void rememberOpenedLead(lead.data, notes.data); }, [lead.data, notes.data]);
   const team: TeamMember[] = (directory.data ?? []).map((m) => ({ id: m.user_id, user_id: String(m.user_id), name: m.name, role: "", status: "active" }));
@@ -323,6 +323,12 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
   // A follow-up note already explains its own activity; the generic line is for anything else.
   const explained = (notes.data ?? []).some((note) => Math.abs(Date.parse(note.createdAt) - Date.parse(leadData.lastActivityAt)) < 5000);
   const hasRecentActivity = leadData.lastActivityAt !== leadData.createdAt && !explained;
+  // What the last activity was, when it is one of the calls, meetings or tasks here.
+  const near = (at: string | null | undefined) => Boolean(at) && Math.abs(Date.parse(at!) - Date.parse(leadData.lastActivityAt)) < 5000;
+  const lastTask = tasks.find((task) => near(task.completedAt) || near(task.createdAt));
+  const lastTitle = !lastTask ? "Last activity" : near(lastTask.completedAt) ? `Done: ${lastTask.subject}` : `Planned: ${lastTask.subject}`;
+  const lastDetail = !lastTask ? "The latest message or change on this lead."
+    : lastTask.dueAt && !lastTask.completedAt ? `A ${lastTask.kind}, due ${formatDateTime(lastTask.dueAt)}.` : `A ${lastTask.kind}.`;
   const timeline = [
     ...[...(notes.data ?? []), ...olderNotes.older].map((note) => ({
       key: `note-${note.id}`,
@@ -352,8 +358,8 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           key: "activity",
           at: leadData.lastActivityAt,
           node: (
-            <TimelineItem key="activity" icon={<MessageCircle className="size-4" />} title="Last activity recorded"
-              detail="Open Chats to continue the conversation." time={formatDateTime(leadData.lastActivityAt)} tone="accent" />
+            <TimelineItem key="activity" icon={<MessageCircle className="size-4" />} title={lastTitle}
+              detail={lastDetail} time={formatDateTime(leadData.lastActivityAt)} tone="accent" />
           ),
         }]
       : []),
@@ -707,7 +713,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
     return (
       <div className="flex flex-col gap-4 p-4">
         {header}
-        <AIRecordPanel kind="lead" id={String(leadData.id)} variant="drawer" />
+        <AIRecordPanel key={leadData.stage} kind="lead" id={String(leadData.id)} variant="drawer" />
         {pipeline}
         {followUp}
         {details}
@@ -750,7 +756,7 @@ export function LeadDetailView({ leadId, variant = "page", onUpdated }: {
           <RelatedRecords kind="lead" id={String(leadData.id)} label={displayName} />
         </div>
         <aside className="flex min-w-0 flex-col gap-5">
-          <AIRecordPanel kind="lead" id={String(leadData.id)} />
+          <AIRecordPanel key={leadData.stage} kind="lead" id={String(leadData.id)} />
           {customer}
           {details}
           {dealCard}

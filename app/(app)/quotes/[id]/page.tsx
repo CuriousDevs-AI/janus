@@ -107,6 +107,8 @@ export default function QuotePage({ params }: { params: Promise<{ id: string }> 
   const meta = QUOTE_STATUS[q.status];
   const editing = can(q, "edit");
   const sendBlocked = q.blockers.length > 0;
+  // A deal already won still takes the customer's answer, even after the validity date.
+  const dealClosed = q.blockers.some((b) => b.code === "deal_closed");
 
   async function act(path: string, body: unknown, done: string, method = "POST") {
     setBusy(true);
@@ -199,7 +201,7 @@ export default function QuotePage({ params }: { params: Promise<{ id: string }> 
 
       <div className="flex flex-wrap gap-2">
         {button(can(q, "send"), q.status === "sent" ? "Send again…" : "Send…", <Send className="size-3.5" />, () => setSending(true), "default", sendBlocked)}
-        {button(can(q, "accept"), "Mark accepted", <Check className="size-3.5" />, () => setAsk({ kind: "accept" }), "secondary", q.blockers.length > 0)}
+        {button(can(q, "accept"), "Mark accepted", <Check className="size-3.5" />, () => setAsk({ kind: "accept" }), "secondary", q.blockers.some((b) => b.code !== "deal_closed" && !(b.code === "quote_expired" && dealClosed)))}
         {button(can(q, "decline"), "Mark declined", <X className="size-3.5" />, () => setAsk({ kind: "decline" }))}
         {button(can(q, "request_approval"), "Request approval", <ShieldCheck className="size-3.5" />, () => setAsk({ kind: "approval" }), "default")}
         {button(can(q, "approve"), "Approve discount", <Check className="size-3.5" />, () => setAsk({ kind: "decide", approve: true }), "default")}

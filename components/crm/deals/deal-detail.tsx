@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
@@ -29,6 +29,9 @@ import { DealForm } from "@/components/crm/deals/deal-form";
 import { ChangeLines, dealChanges } from "@/components/crm/deals/deal-changes";
 import { moveDealStage } from "@/components/crm/deals/move-stage";
 import { DealQuotes } from "@/components/crm/deals/deal-quotes";
+import { WonNextSteps } from "@/components/crm/deals/won-next-steps";
+import { keepDraft, readDraft } from "@/lib/crm/deal-draft";
+import { notSunday } from "@/lib/crm/follow-up-days";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -78,7 +81,7 @@ const NOTE_TITLE: Record<string, string> = { deal: "On the deal", lead: "On the 
 const todayIst = () => companyDay();
 const inDays = (days: number) => companyDay(new Date(), days);
 const FOLLOW_UP_CHOICES: [string, () => string | null][] = [
-  ["Tomorrow", () => inDays(1)], ["In 3 days", () => inDays(3)], ["Next week", () => inDays(7)], ["No date", () => null],
+  ["Tomorrow", () => inDays(1)], ["In 3 days", () => notSunday(inDays(3))], ["Next week", () => inDays(7)], ["No date", () => null],
 ];
 
 function followUpWords(day: string) {
@@ -138,8 +141,10 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
   // Goes up with each activity logged here, so the Calls card shows a new call at once.
   const [activitiesSaved, setActivitiesSaved] = useState(0);
   const [tab, setTab] = useState<Tab>("overview");
-  const [followBody, setFollowBody] = useState("");
-  const [followDate, setFollowDate] = useState<string | null>(() => inDays(3));
+  // A follow-up typed and not saved is kept in this tab, like the deal form's changes.
+  const [followBody, setFollowBody] = useState(() => readDraft(session.user.id, dealId, "note")?.body ?? "");
+  useEffect(() => keepDraft(session.user.id, dealId, "note", followBody.trim() ? { body: followBody } : null), [session.user.id, dealId, followBody]);
+  const [followDate, setFollowDate] = useState<string | null>(() => notSunday(inDays(3)));
   const [followSaving, setFollowSaving] = useState(false);
   // Losing a deal from Move stage: the form below asks why before it is saved.
   const [losing, setLosing] = useState(startLosing);
@@ -331,6 +336,9 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
           })}
         </div>
       )}
+      {isWon && (
+        <WonNextSteps dealId={deal.id} canWrite={canWrite} showQuotes={!valueHidden} onChanged={() => { result.reload(); history.reload(); dealItems.reload(); }} />
+      )}
       {isLost && deal.lostCategory && (
         <div className="border border-danger/30 bg-danger/5 px-4 py-3">
           <p className="text-sm font-medium text-danger">Deal lost</p>
@@ -369,7 +377,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
 
       {tab === "overview" && (
         <div className="flex flex-col gap-5">
-          {drawer && <AIRecordPanel kind="deal" id={String(deal.id)} variant="drawer" />}
+          {drawer && <AIRecordPanel key={deal.stage} kind="deal" id={String(deal.id)} variant="drawer" />}
           <div className={grid}>
             <div className={cn("flex flex-col gap-5", !drawer && "md:col-span-3")}>
               <section className="border border-border bg-surface p-4">
@@ -377,7 +385,8 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
                 {canWrite ? (
                   <DealForm
                     key={`${deal.id}-${deal.version}-${deal.stage}-${losing}`}
-                    deal={losing ? { ...deal, stage: "lost" } : deal}
+                    deal={deal}
+                    startStage={losing ? "lost" : undefined}
                     amountFromItems={(dealItems.data?.length ?? 0) > 0}
                     onSaved={() => {
                       if (onSaved) return onSaved();
@@ -418,7 +427,7 @@ export function DealDetail({ dealId, variant = "page", stages: boardStages, onMo
             </div>
 
             <div className={cn(!drawer && "md:col-span-2")}>
-              {!drawer && <AIRecordPanel kind="deal" id={String(deal.id)} className="mb-5" />}
+              {!drawer && <AIRecordPanel key={deal.stage} kind="deal" id={String(deal.id)} className="mb-5" />}
               <section className="border border-border bg-surface p-4">
                 <div className="mb-4 flex items-center justify-between">
                   <h2 className="text-sm font-semibold">Activities</h2>

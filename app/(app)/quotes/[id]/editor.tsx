@@ -8,6 +8,7 @@ import { useApi } from "@/lib/api/use-api";
 import type { CrmProduct } from "@/lib/api/types";
 import type { LinePrice, Quote, QuoteParty, SupplyType } from "@/lib/api/quotes-types";
 import { CHECK_RATES, GST_RATES, SUPPLY_TYPES, UNITS, previewTotals, rupees } from "@/lib/api/quotes-types";
+import { statesByName } from "@/lib/finance/gstin";
 import { CatalogueLink } from "@/components/crm/catalogue-link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -205,7 +206,7 @@ export function QuoteEditor({ quote, states, onSaved, sellerState }: { quote: Qu
           <Label htmlFor="q-pos" className="text-xs">Place of supply</Label>
           <select id="q-pos" className={select} value={pos} onChange={(e) => setPos(e.target.value)}>
             <option value="">From the buyer&apos;s GSTIN or state</option>
-            {Object.entries(states).map(([code, name]) => <option key={code} value={code}>{name} ({code})</option>)}
+            {statesByName(states).map(([code, name]) => <option key={code} value={code}>{name} ({code})</option>)}
           </select>
         </div>
         {!sellerCode && !zero && !forcedInter && (

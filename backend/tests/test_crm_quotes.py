@@ -1423,3 +1423,93 @@ async def test_a_rep_cannot_reach_another_reps_quotes(
     ):
         response = await client.request(method, path, headers=rep, json=body)
         assert response.status_code == 404, (method, path, response.status_code)
+
+
+# ---------------------------------------------------------------------------------------------
+# A deal won or lost on its own, with its quote still open
+# ---------------------------------------------------------------------------------------------
+
+
+async def _move(
+    client: httpx.AsyncClient, who: dict[str, str], deal_id: str, stage: str, **more: Any
+) -> httpx.Response:
+    deal = (await client.get(f"/v1/deals/{deal_id}", headers=who)).json()
+    body = {"name": deal["name"], "amount": deal["amount"], "version": deal["version"]}
+    return await client.put(
+        f"/v1/deals/{deal_id}", headers=who, json={**body, "stage": stage, **more}
+    )
+
+
+async def test_a_won_deals_open_quote_can_be_answered_and_finance_has_the_deal(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await signup(client, mailbox)
+    who = owner.headers
+    deal_id = await _deal(client, who, "won-open-quote")
+    await _item(client, who, deal_id, hsn="9403")
+    quote = await _quote(client, who, deal_id, sameState=True)
+    await _send_manual(client, who, quote["id"])
+    assert (await _move(client, who, deal_id, "won")).status_code == 200
+
+    shown = (await client.get(f"/v1/quotes/{quote['id']}", headers=who)).json()
+    assert shown["status"] == "sent"
+    assert {"accept", "decline", "cancel"} <= set(shown["allowedActions"])
+    assert not {"send", "edit", "revise"} & set(shown["allowedActions"])
+
+    # Finance off: nobody is said to have been told. On: the deal waits in its list.
+    billing = (await client.get(f"/v1/deals/{deal_id}/billing", headers=who)).json()
+    assert billing == {"financeOn": False, "invoiceNumber": None, "waiting": False}
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text(
+                "INSERT INTO business_workspaces (tenant_id, workspace_type, name, status,"
+                " created_by) VALUES (:t, 'finance_accounting', 'Finance', 'active', :u)"
+            ),
+            {"t": owner.tenant_id, "u": owner.user_id},
+        )
+    billing = (await client.get(f"/v1/deals/{deal_id}/billing", headers=who)).json()
+    assert billing == {"financeOn": True, "invoiceNumber": None, "waiting": True}
+    waiting = (await client.get("/v1/finance/deals", headers=who)).json()
+    assert [d["id"] for d in waiting] == [deal_id]
+
+    # The validity date passing since the win does not undo the customer's yes.
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text("UPDATE crm_quotes SET valid_until = CURRENT_DATE - 3 WHERE id = :q"),
+            {"q": int(quote["id"])},
+        )
+    accepted = await _accept(client, who, quote["id"])
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["status"] == "accepted"
+    summary = (await client.get("/v1/quotes/summary", headers=who)).json()
+    assert summary["openCount"] == 0 and summary["acceptedThisMonthCount"] == 1
+    today = date.today().isoformat()
+    invoice = await client.post(
+        f"/v1/finance/invoices/from-quote/{quote['id']}",
+        headers=who,
+        json={"invoice_date": today, "due_date": today},
+    )
+    assert invoice.status_code == 201, invoice.text
+    billing = (await client.get(f"/v1/deals/{deal_id}/billing", headers=who)).json()
+    assert billing["invoiceNumber"] == invoice.json()["number"] and not billing["waiting"]
+
+
+async def test_a_lost_deals_quote_can_be_declined_but_not_accepted(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    who = owner.headers
+    deal_id = await _deal(client, who, "lost-open-quote")
+    await _item(client, who, deal_id, hsn="9403")
+    quote = await _quote(client, who, deal_id, sameState=True)
+    await _send_manual(client, who, quote["id"])
+    lost = await _move(client, who, deal_id, "lost", lostCategory="price", lostReason="Too costly")
+    assert lost.status_code == 200, lost.text
+    shown = (await client.get(f"/v1/quotes/{quote['id']}", headers=who)).json()
+    assert "accept" not in shown["allowedActions"] and "decline" in shown["allowedActions"]
+    refused = await _accept(client, who, quote["id"])
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "deal_lost"
+    declined = await client.patch(
+        f"/v1/quotes/{quote['id']}", headers=who, json={"status": "rejected", "note": "Too costly"}
+    )
+    assert declined.status_code == 200 and declined.json()["status"] == "rejected"

@@ -456,6 +456,8 @@ export interface ActivityTeamMember {
   doneWeek: number;
   completionPct: number;
   callsConnected: number;
+  /** New leads of theirs nobody has contacted yet. */
+  toContact: number;
 }
 
 export interface CrmTag {

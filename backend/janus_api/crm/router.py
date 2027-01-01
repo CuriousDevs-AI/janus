@@ -42,6 +42,7 @@ from janus_api.crm import (
 from janus_api.crm.field_security import FieldSecureRoute, current, refuse_claim
 from janus_api.crm.models import ContactEntry, Lead, WebForm
 from janus_api.crm.record_access import ensure_visible
+from janus_api.org import service as org_service
 from janus_api.org.overview import CompanyCalendar, company_calendar
 
 router = APIRouter(prefix="/v1", tags=["CRM"], route_class=FieldSecureRoute)
@@ -95,13 +96,6 @@ async def claim_lead(lead_id: Identifier, actor: Writer, db: Db) -> schemas.Lead
     )
 
 
-@router.get("/leads/summary", response_model=schemas.LeadSummaryOut)
-async def lead_summary(actor: Reader, db: Db, crm_id: int | None = None) -> schemas.LeadSummaryOut:
-    return await service.lead_summary(
-        db, actor.session.tenant_id, actor.user.id, actor.permissions, crm_id
-    )
-
-
 FollowUpQ = Annotated[str | None, Query(pattern="^(has|none|overdue|due)$")]
 LeadSortQ = Annotated[
     str | None, Query(pattern="^(newest|oldest|follow_up|last_activity|name|score)$")
@@ -146,6 +140,13 @@ def lead_filters(
 
 
 LeadFiltersQ = Annotated[service.LeadFilters, Depends(lead_filters)]
+
+
+@router.get("/leads/summary", response_model=schemas.LeadSummaryOut)
+async def lead_summary(actor: Reader, db: Db, filters: LeadFiltersQ) -> schemas.LeadSummaryOut:
+    return await service.lead_summary(
+        db, actor.session.tenant_id, actor.user.id, actor.permissions, filters
+    )
 
 
 @router.get("/leads", response_model=list[schemas.LeadOut])
@@ -697,6 +698,11 @@ async def update_deal(
     deal_id: Identifier, data: schemas.DealUpdate, actor: Writer, db: Db
 ) -> schemas.DealOut:
     return await deals.update(db, actor, deal_id, data)
+
+
+@router.get("/deals/{deal_id}/billing", response_model=schemas.DealBillingOut)
+async def deal_billing(deal_id: Identifier, actor: Reader, db: Db) -> schemas.DealBillingOut:
+    return await deals.billing(db, actor, deal_id)
 
 
 @router.get("/deals/{deal_id}/events", response_model=list[schemas.DealEvent])
@@ -2178,6 +2184,19 @@ async def _visible_lead(db: Db, actor: Actor, lead_id: int) -> Lead:
 
 # ── Exports: every list as CSV or Excel, with its filters and the person's reach ──
 ExportFormat = Annotated[str, Query(pattern="^(csv|xlsx)$")]
+
+
+@router.get("/crm/people", response_model=list[schemas.OwnerChoice])
+async def people(actor: Reader, db: Db) -> list[schemas.OwnerChoice]:
+    """Who this person may hand work to or choose as an owner: themselves and their team, or
+    everyone for people who see every lead. The same reach the server checks on saving."""
+    tenant_id, user_id = actor.session.tenant_id, actor.user.id
+    reach = await service.visible_owners(db, tenant_id, user_id, actor.permissions)
+    return [
+        schemas.OwnerChoice(user_id=str(found), name=name)
+        for found, name, _email in await org_service.active_people(db, tenant_id)
+        if reach is None or found in reach
+    ]
 
 
 @router.get("/crm/exports/leads")

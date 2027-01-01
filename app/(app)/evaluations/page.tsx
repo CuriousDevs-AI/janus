@@ -26,7 +26,9 @@ function fromCrm(turn: SavedTurn): Answer {
   const meta = turn.meta as { mode?: "rules" | "ai"; items?: unknown[] };
   const cites = Array.isArray(meta.items) ? meta.items.length : 0;
   const mode = meta.mode ?? "rules";
-  return { id: `crm-${turn.id}`, question: turn.question, answer: turn.answer, where: mode === "ai" ? "CRM assistant · AI" : "CRM assistant · from your figures", cites, grounded: mode === "rules" || cites > 0, createdAt: turn.createdAt };
+  // "I can't answer that…" is honest, but it is not an answer from the records.
+  const declined = /^I can['’]t answer/i.test(turn.answer);
+  return { id: `crm-${turn.id}`, question: turn.question, answer: turn.answer, where: mode === "ai" ? "CRM assistant · AI" : "CRM assistant · from your figures", cites, grounded: !declined && (mode === "rules" || cites > 0), createdAt: turn.createdAt };
 }
 
 const percent = (part: number, whole: number) => whole ? `${Math.round((part / whole) * 100)}%` : "—";

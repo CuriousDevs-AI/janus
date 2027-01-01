@@ -705,6 +705,11 @@ def applied_lead_filters(f: LeadFilters) -> LeadFilters:
     return f if f.grade is None or searchable("score") else replace(f, grade=None)
 
 
+def not_contacted_where() -> list[Any]:
+    """Still new, and nobody has called, messaged or written a note yet."""
+    return [Lead.stage == "new", text("leads.first_touched_at IS NULL")]
+
+
 def _lead_where(f: LeadFilters, today: date) -> list[Any]:
     f = applied_lead_filters(f)
     where: list[Any] = []
@@ -728,8 +733,7 @@ def _lead_where(f: LeadFilters, today: date) -> list[Any]:
         # Past follow-ups count only while the lead is still being worked.
         where.append(Lead.stage.in_(("new", "contacted", "qualified")))
     if f.not_contacted:
-        where.append(Lead.stage == "new")
-        where.append(text("leads.first_touched_at IS NULL"))
+        where.extend(not_contacted_where())
     if f.quiet:
         from janus_api.crm.overview import quiet_lead_where
 
@@ -3018,13 +3022,18 @@ ACTIVE_LEAD = ("converted", "lost")
 
 
 async def lead_summary(
-    db: AsyncSession, tenant_id: int, user_id: int, permissions: list[str], crm_id: int | None
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    permissions: list[str],
+    f: LeadFilters,
 ) -> schemas.LeadSummaryOut:
-    """Header counts over every lead this person may see, in the company's day."""
+    """Header counts over every lead this person may see that matches the filters, in the
+    company's day."""
     from janus_api.core import calendar as cal
     from janus_api.org.overview import company_calendar
 
-    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions, crm_id)
+    scope = await crm_access.crm_scope(db, tenant_id, user_id, permissions, f.crm_id)
     today = cal.today_in((await company_calendar(db, tenant_id)).timezone)
     active = Lead.stage.not_in(ACTIVE_LEAD)
     row = (
@@ -3039,7 +3048,9 @@ async def lead_summary(
                 func.count(Lead.id).filter(active, Lead.next_follow_up_on < today),
                 func.count(Lead.id).filter(active, Lead.next_follow_up_on == today),
                 func.count(Lead.id).filter(active, Lead.owner_id.is_(None)),
-            ).where(*scope.leads())
+            )
+            .join(Contact, (Contact.id == Lead.contact_id) & (Contact.tenant_id == Lead.tenant_id))
+            .where(*scope.leads(), *_lead_where(f, today))
         )
     ).one()
     total, new, act, qualified, converted, lost, overdue, due_today, unassigned = (

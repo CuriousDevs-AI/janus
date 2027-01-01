@@ -304,7 +304,7 @@ async def test_a_field_called_body_is_named_and_broken_json_is_not(
         f"/v1/leads/{lead.json()['id']}/notes", headers=owner.headers, json={"body": "x"}
     )
     assert short.status_code == 422
-    assert short.json()["error"]["message"] == "Check body."
+    assert short.json()["error"]["message"] == "Body is too short (2 characters at least)."
     assert short.json()["error"]["detail"] == {"field": "body"}
     broken = await client.post(
         "/v1/developers/webhooks",
