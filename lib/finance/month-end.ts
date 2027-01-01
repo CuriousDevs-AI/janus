@@ -1,4 +1,4 @@
-import type { BankLine, Bill, CreditNote, Invoice } from "@/lib/stores/finance-store";
+import { billDue, type BankLine, type Bill, type CreditNote, type Invoice } from "@/lib/stores/finance-store";
 
 /**
  * Month-end close checks (plan §8.7 V2). Most checks read the records; the two review checks need a person to
@@ -37,7 +37,7 @@ export function monthEndChecks(input: CloseInput): CloseCheck[] {
   const unmatchedPayments = payments.filter((p) => !input.matchedKeys.has(p.key)).length;
 
   const billsDue = input.bills.filter((b) => inMonth(b.dueDate));
-  const billsOpen = billsDue.filter((b) => b.amount - (b.tds ?? 0) - b.payments.reduce((sum, p) => sum + p.amount, 0) > 0.001).length;
+  const billsOpen = billsDue.filter((b) => billDue(b) > 0).length;
 
   const overdue = input.invoices.filter((i) => !i.cancelled && i.dueDate <= end && input.dueAmount(i, input.creditNotes) > 0.001).length;
 

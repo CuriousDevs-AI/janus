@@ -10,10 +10,7 @@ import { newId } from "@/lib/stores/new-id";
 import { cleanEInvoice, eInvoiceProblem, tdsDepositProblem, type EInvoiceInput, type TdsDepositInput } from "@/lib/finance/government-numbers";
 import { periodLockProblem } from "@/lib/stores/period-lock-store";
 import { type TrailEntry, trailEntry, withTrail } from "@/lib/stores/audit-trail";
-import { useOperationsStore } from "@/lib/stores/operations-store";
 import { isWrittenOff } from "@/lib/finance/invoice-standing";
-import { threeWayMatch } from "@/lib/finance/three-way-match";
-import { workflowRules } from "@/lib/stores/workflow-rules-store";
 
 import { api } from "@/lib/api/client";
 import { todayIso } from "@/lib/today";
@@ -108,8 +105,10 @@ export function fiscalPeriod(date: string): { fiscalYear: string; quarter: 1 | 2
   const quarter = month >= 4 && month <= 6 ? 1 : month >= 7 && month <= 9 ? 2 : month >= 10 && month <= 12 ? 3 : 4;
   return { fiscalYear: `${startYear}-${String((startYear + 1) % 100).padStart(2, "0")}`, quarter };
 }
-/** A bill from a vendor: money the company owes, paid in one or more payments. */
-export interface Bill { id: string; number: string; vendor: string; vendorBillNo: string; date: string; dueDate: string; amount: number; payments: Payment[]; createdBy: string; poId?: string; gst?: number; itcBlocked?: boolean; tds?: number; tdsSection?: string }
+/** A debit note on a bill, kept on the server. `beforeGst` is its share of the bill before GST; the rest is GST. */
+export interface BillDebitNote { id: string; number: string; amount: number; beforeGst: number; reason: string; status: "pending" | "approved" | "rejected"; date: string; raisedBy: string; decidedBy?: string; rejectedReason?: string }
+/** A bill from a vendor: money the company owes, paid in one or more payments. `opening` is a balance from before Janus, not a cost; `match` is the server's check against its order's goods. */
+export interface Bill { id: string; number: string; vendor: string; vendorBillNo: string; date: string; dueDate: string; amount: number; payments: Payment[]; createdBy: string; poId?: string; gst?: number; itcBlocked?: boolean; tds?: number; tdsSection?: string; opening?: boolean; match?: string; debitNotes?: BillDebitNote[] }
 
 /**
  * A line's taxable value and tax, to the paisa as the server works them out (backend core/gst.py): each
@@ -167,8 +166,6 @@ interface FinanceState {
   shareCapital: number;
   setShareCapital: (amount: number, by: string) => string | null;
   setBudgetPlan: (lineId: string, fiscalYear: string, quarter: BudgetPlan["quarter"], planned: number, by: string) => string | null;
-  addBill: (input: { vendor: string; vendorBillNo: string; date: string; dueDate: string; amount: number; poId?: string }, by: string) => string | null;
-  recordBillPayment: (billId: string, payment: Omit<Payment, "id">, by: string) => string | null;
   addCreditNote: (input: { invoiceId: string; amount: number; reason: string; date: string; ticketId?: string; kind?: "credit" | "write-off" }, by: string) => string | null;
   decideCreditNote: (id: string, by: string) => string | null;
   rejectCreditNote: (id: string, reason: string, by: string) => string | null;
@@ -186,6 +183,7 @@ interface FinanceState {
   quotations: Quotation[];
   recurringInvoices: RecurringInvoice[];
   fixedAssets: FixedAsset[];
+  /** Notes from before the server kept them (Bill.debitNotes): shown as records, counted nowhere. */
   debitNotes: DebitNote[];
   journalEntries: JournalEntry[];
   paymentReminders: PaymentReminder[];
@@ -213,9 +211,7 @@ interface FinanceState {
   /** Adds the schedule, or replaces the one with its id. */
   saveRecurringInvoice: (schedule: RecurringInvoice) => void;
   addFixedAsset: (input: Omit<FixedAsset, "id" | "addedBy">, by: string) => string | null;
-  raiseDebitNote: (input: Pick<DebitNote, "billId" | "amount" | "reason">, by: string) => string | null;
   /** Someone other than who raised it. */
-  approveDebitNote: (id: string, by: string) => string | null;
   postJournalEntry: (input: Pick<JournalEntry, "date" | "narration" | "lines">, by: string) => string | null;
   /** Posts the same entry the other way round, today; the first one stays, marked as reversed. */
   reverseJournalEntry: (id: string, by: string) => string | null;
@@ -426,47 +422,6 @@ export const useFinanceStore = create<FinanceState>()(
         }));
         return null;
       },
-      addBill: (input, by) => {
-        const locked = periodLockProblem(input.date);
-        if (locked) return locked;
-        if (input.vendor.trim().length < 2) return "Enter the vendor name.";
-        if (input.vendorBillNo.trim().length < 2) return "Enter the vendor's bill number.";
-        if (!(input.amount > 0)) return "Enter an amount above zero.";
-        if (input.dueDate < input.date) return "The due date cannot be before the bill date.";
-        if (input.poId) {
-          const order = useOperationsStore.getState().purchaseOrders.find((o) => o.id === input.poId);
-          if (!order) return "The purchase order was not found.";
-          const received = threeWayMatch(input.amount, order, workflowRules().matchTolerancePercent);
-          if (received.status === "goods not received") return `No goods have been received against ${order.number} yet.`;
-        }
-        const number = nextNumber("BILL", get().bills, input.date);
-        const bill: Bill = { id: newId("bill"), number, vendor: input.vendor.trim(), vendorBillNo: input.vendorBillNo.trim(), date: input.date, dueDate: input.dueDate, amount: input.amount, payments: [], createdBy: by, poId: input.poId };
-        set((state) => ({
-          bills: [bill, ...state.bills],
-          trail: withTrail(state.trail, trailEntry("finance", today, by, `Recorded bill ${number} from ${bill.vendor} · ${formatMoney(input.amount)}`)),
-        }));
-        return null;
-      },
-      recordBillPayment: (billId, payment, by) => {
-        const locked = periodLockProblem(payment.date);
-        if (locked) return locked;
-        const bill = get().bills.find((item) => item.id === billId);
-        if (!bill) return "Bill not found.";
-        if (bill.poId) {
-          const order = useOperationsStore.getState().purchaseOrders.find((o) => o.id === bill.poId);
-          const match = threeWayMatch(bill.amount - (bill.gst ?? 0), order, workflowRules().matchTolerancePercent);
-          if (!match.matched) return `Payment is held: ${bill.number} does not match its order yet (${match.status}).`;
-        }
-        const paid = bill.payments.reduce((sum, item) => sum + item.amount, 0);
-        const due = Math.round((bill.amount - (bill.tds ?? 0) - paid) * 100) / 100;
-        if (payment.amount <= 0) return "Enter an amount above zero.";
-        if (payment.amount > due + 0.001) return `Payment is more than the ${formatMoney(due)} still owed on ${bill.number}.`;
-        set((state) => ({
-          bills: state.bills.map((item) => item.id === billId ? { ...item, payments: [...item.payments, { ...payment, id: newId("bpay") }] } : item),
-          trail: withTrail(state.trail, trailEntry("finance", today, by, `Paid ${formatMoney(payment.amount)} on ${bill.number} to ${bill.vendor} (${payment.method})`)),
-        }));
-        return null;
-      },
       addFundRequest: (input, by) => {
         const number = nextNumber("FR", get().fundRequests, input.date);
         set((state) => ({
@@ -642,28 +597,6 @@ export const useFinanceStore = create<FinanceState>()(
         if (!(asset.usefulLifeYears >= 1)) return "Useful life is one year or more.";
         if (!(asset.salvageValue >= 0 && asset.salvageValue < asset.cost)) return "Salvage value must be less than the cost.";
         set((state) => ({ fixedAssets: [asset, ...state.fixedAssets], trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Added fixed asset ${asset.name}: ${storeMoney(asset.cost)}`)) }));
-        return null;
-      },
-      raiseDebitNote: (input, by) => {
-        const bill = get().bills.find((b) => b.id === input.billId);
-        if (!bill) return "Choose the bill it is against.";
-        if (!(input.amount > 0)) return "Enter a positive amount.";
-        if (input.amount > bill.amount + (bill.gst ?? 0)) return `${bill.number} is for less than that.`;
-        if (input.reason.trim().length < 3) return "Say why it is raised.";
-        const date = todayIso();
-        const locked = periodLockProblem(date);
-        if (locked) return locked;
-        const number = nextNumber("DN", get().debitNotes, date);
-        const note: DebitNote = { id: newId("dn"), number, billId: bill.id, amount: input.amount, reason: input.reason.trim(), date, status: "pending", raisedBy: by, approvedBy: null };
-        set((state) => ({ debitNotes: [note, ...state.debitNotes], trail: withTrail(state.trail, trailEntry("finance", date, by, `Raised debit note ${number}: ${storeMoney(note.amount)} against ${bill.number}`)) }));
-        return null;
-      },
-      approveDebitNote: (id, by) => {
-        const note = get().debitNotes.find((n) => n.id === id);
-        if (!note) return "Debit note not found.";
-        if (note.status !== "pending") return `${note.number} is already ${note.status}.`;
-        if (note.raisedBy === by) return "Someone other than who raised it must approve it.";
-        set((state) => ({ debitNotes: state.debitNotes.map((n) => n.id === id ? { ...n, status: "approved" as const, approvedBy: by } : n), trail: withTrail(state.trail, trailEntry("finance", todayIso(), by, `Approved debit note ${note.number}: ${storeMoney(note.amount)}`)) }));
         return null;
       },
       postJournalEntry: (input, by) => {
@@ -858,7 +791,8 @@ export function gstSummary(month: string, invoices: Invoice[], creditNotes: Cred
   const outputTax = round(rows.reduce((sum, r) => sum + r.cgst + r.sgst + r.igst, 0) - creditTax);
   const inputExpenses = expenses.filter((e) => e.date.startsWith(month));
   const expenseItc = inputExpenses.reduce((sum, e) => sum + e.amount * (e.gstRate / 100), 0);
-  const billItc = bills.filter((b) => b.date.startsWith(month) && !b.itcBlocked).reduce((sum, b) => sum + (b.gst ?? 0), 0);
+  const billItc = bills.filter((b) => b.date.startsWith(month) && !b.itcBlocked).reduce((sum, b) => sum + (b.gst ?? 0), 0)
+    - debitNotesOn(bills.filter((b) => !b.itcBlocked), (date) => date.startsWith(month)).gst;
   const inputTax = round(expenseItc + billItc);
   return { rows, creditTax: round(creditTax), outputTax, inputTax, netPayable: round(outputTax - inputTax) };
 }
@@ -871,8 +805,16 @@ export function expensePaid(expense: Pick<Expense, "amount" | "gstRate">) {
 /** Cash paid into the bank less cash taken out of it, by contra entry. */
 export const contraToBank = (entries: ContraEntry[]) => entries.reduce((sum, entry) => sum + (entry.from === "cash" ? entry.amount : -entry.amount), 0);
 
-/** What is still owed on a bill: its amount less TDS, which goes to the government, and what was paid. */
-export const billDue = (bill: Bill) => Math.max(0, Math.round((bill.amount - (bill.tds ?? 0) - bill.payments.reduce((sum, p) => sum + p.amount, 0)) * 100) / 100);
+/** The approved debit notes on these bills, dated in the period: with GST, before it, and the GST itself. */
+export function debitNotesOn(bills: Bill[], within: (date: string) => boolean = () => true) {
+  const notes = bills.flatMap((bill) => bill.debitNotes ?? []).filter((note) => note.status === "approved" && within(note.date));
+  const amount = notes.reduce((sum, note) => sum + note.amount, 0);
+  const beforeGst = notes.reduce((sum, note) => sum + note.beforeGst, 0);
+  return { amount, beforeGst, gst: amount - beforeGst };
+}
+
+/** What is still owed on a bill: its amount less TDS, which goes to the government, approved debit notes and what was paid. */
+export const billDue = (bill: Bill) => Math.max(0, Math.round((bill.amount - (bill.tds ?? 0) - debitNotesOn([bill]).amount - bill.payments.reduce((sum, p) => sum + p.amount, 0)) * 100) / 100);
 /** A vendor's own bills: the whole name, as two vendors can share its first word. */
 export const billsOf = (vendor: string, bills: Bill[]) => { const key = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase(); return bills.filter((bill) => key(bill.vendor) === key(vendor)); };
 
@@ -890,16 +832,17 @@ export function pettyCashBalance(topUps: PettyCashTopUp[], expenses: Expense[]) 
   return Math.round((topped - spent) * 100) / 100;
 }
 
-/** With `within`, only what is dated in that period; a credit note counts on its own date, whenever its invoice was raised. */
+/** With `within`, only what is dated in that period; a credit or debit note counts on its own date, whenever its invoice or bill was raised. */
 export function profitAndLoss(invoices: Invoice[], creditNotes: CreditNote[], allBills: Bill[], allExpenses: Expense[] = [], within: (date: string) => boolean = () => true) {
   const live = invoices.filter((invoice) => !invoice.cancelled && within(invoice.date));
   const notes = creditNotes.filter((note) => note.status === "approved" && within(note.date));
-  const bills = allBills.filter((bill) => within(bill.date));
+  const costing = allBills.filter((bill) => !bill.opening);
+  const bills = costing.filter((bill) => within(bill.date));
   const expenses = allExpenses.filter((expense) => within(expense.date));
   const sales = live.reduce((sum, invoice) => sum + invoiceTotals(invoice).taxable, 0);
   const credits = notes.filter((note) => note.kind !== "write-off").reduce((sum, note) => sum + creditBeforeGst(note, invoices), 0);
   const writeOffs = notes.filter((note) => note.kind === "write-off").reduce((sum, note) => sum + note.amount, 0);
-  const billCosts = bills.reduce((sum, bill) => sum + bill.amount - (bill.gst ?? 0), 0);
+  const billCosts = bills.reduce((sum, bill) => sum + bill.amount - (bill.gst ?? 0), 0) - debitNotesOn(costing, within).beforeGst;
   const expenseCosts = expenses.reduce((sum, e) => sum + e.amount, 0);
   const costs = billCosts + expenseCosts + writeOffs;
   const round = (value: number) => Math.round(value * 100) / 100;

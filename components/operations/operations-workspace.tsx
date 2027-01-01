@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ITEM_GST_RATES } from "@/lib/stores/finance-store";
-import { TODAY, isExpired, isLow, stockOn, useOperationsStore, type Dispatch, type PurchaseOrder } from "@/lib/stores/operations-store";
+import { TODAY, isExpired, isLow, stockOn, stockWorth, useOperationsStore, type Dispatch, type PurchaseOrder } from "@/lib/stores/operations-store";
 import { todayIso } from "@/lib/today";
 import { syncBudgetLines } from "@/lib/finance/finance-records";
 import { setWorkflowRule, syncCompanyRules } from "@/lib/company/company-rules-records";
@@ -160,10 +160,13 @@ function OperationsReportsView() {
   const transfers = useOperationsStore((state) => state.transfers);
   const adjustments = useOperationsStore((state) => state.adjustments);
   const locations = useCompanyLocations();
-  const byLocation = locations.map((l) => {
-    const value = items.filter((i) => !i.trackBatch).reduce((sum, i) => sum + stockOn(movements, i.id, l.id) * i.rate, 0);
-    return { name: l.name, value };
-  });
+  const worth = stockWorth(items, movements, transfers);
+  const byLocation = [
+    ...locations.map((l) => ({ name: l.name, value: worth.byLocation.get(l.id) ?? 0 })),
+    // Stock booked at a location since removed from the Company Profile still counts.
+    ...[{ name: "Other locations", value: [...worth.byLocation].filter(([id]) => !locations.some((l) => l.id === id)).reduce((sum, [, value]) => sum + value, 0) }].filter((row) => row.value !== 0),
+    { name: "On the road between locations", value: worth.onRoad },
+  ];
   const lowStock = items.filter((i) => !i.trackBatch && isLow(i, stockOn(movements, i.id))).length;
   const undelivered = dispatches.filter((d) => d.status === "dispatched").length;
   const openOrderValue = orders.reduce((sum, o) => sum + o.lines.reduce((s2, l) => s2 + (l.qty - l.received) * l.rate, 0), 0);
@@ -184,7 +187,8 @@ function OperationsReportsView() {
         <CardHeader><CardTitle className="text-base">Stock value by location</CardTitle></CardHeader>
         <CardContent className="grid gap-2 text-sm tabular-nums">
           {byLocation.map((row) => <div key={row.name} className="flex justify-between border-b border-border pb-2 last:border-0"><span>{row.name}</span><span>{money(row.value)}</span></div>)}
-          <p className="text-xs text-muted-foreground">Valued at each item&apos;s rate. Batch-tracked items are not included in these totals.</p>
+          <div className="flex justify-between font-semibold"><span>Total stock value</span><span>{money(worth.total)}</span></div>
+          <p className="text-xs text-muted-foreground">Valued at each item&apos;s rate, batch-tracked items included. The Balance Sheet and the Portfolio show the same total.</p>
         </CardContent>
       </Card>
       <Card>

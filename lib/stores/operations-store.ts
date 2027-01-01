@@ -93,6 +93,24 @@ export function stockOn(movements: Movement[], itemId: string, locationId?: numb
     .reduce((sum, m) => sum + m.qty, 0);
 }
 
+/**
+ * What the stock is worth at each item's rate: by location, on the road between two, and in all. Batches
+ * count, and goods sent but not received are still the company's. The total is the server's
+ * (operations/overview.py stock_value), which the Balance Sheet and the Portfolio show.
+ */
+export function stockWorth(items: Item[], movements: Movement[], transfers: Transfer[]) {
+  const byLocation = new Map<number, number>();
+  let onRoad = 0, total = 0;
+  for (const item of items) {
+    const moves = movements.filter((m) => m.itemId === item.id);
+    for (const m of moves) byLocation.set(m.locationId, (byLocation.get(m.locationId) ?? 0) + m.qty * item.rate);
+    const road = transfers.filter((t) => t.itemId === item.id && t.status === "in transit").reduce((sum, t) => sum + t.qty, 0);
+    onRoad += road * item.rate;
+    total += Math.max(0, moves.reduce((sum, m) => sum + m.qty, 0) + road) * item.rate;
+  }
+  return { byLocation, onRoad, total };
+}
+
 /** At or under its reorder level, as the Business Overview counts it; no level set is never low. */
 export function isLow(item: Item, onHand: number) {
   return item.reorderLevel > 0 && onHand <= item.reorderLevel;

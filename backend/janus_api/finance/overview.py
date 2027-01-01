@@ -33,6 +33,7 @@ from janus_api.finance.models import (
     FinanceBill,
     FinanceBillPayment,
     FinanceCreditNote,
+    FinanceDebitNote,
     FinanceExpense,
     FinanceFundRequest,
     FinanceHistoryCustomer,
@@ -108,7 +109,8 @@ def _paid_and_credited(tenant_id: int) -> tuple[Any, Any]:
 async def money(db: AsyncSession, tenant_id: int, today: date) -> Money:
     """What customers owe and what is owed to suppliers.
 
-    An approved credit note reduces what a customer owes; a pending one does not yet.
+    An approved credit note reduces what a customer owes, and an approved debit note what is owed on
+    a bill; a pending one does not yet.
     """
     paid, credited = _paid_and_credited(tenant_id)
     invoices = (
@@ -149,16 +151,25 @@ async def money(db: AsyncSession, tenant_id: int, today: date) -> Money:
         .group_by(FinanceBillPayment.bill_id)
         .subquery()
     )
+    debited = (
+        select(FinanceDebitNote.bill_id, func.sum(FinanceDebitNote.amount_paise).label("paise"))
+        .where(FinanceDebitNote.tenant_id == tenant_id, FinanceDebitNote.status == "approved")
+        .group_by(FinanceDebitNote.bill_id)
+        .subquery()
+    )
     bills = (
         await db.execute(
             select(
                 FinanceBill.due_date,
-                # Owed to the supplier: the bill less its TDS, which goes to the government.
+                # Owed to the supplier: the bill less its TDS, which goes to the government, and
+                # less what approved debit notes took off.
                 FinanceBill.amount_paise
                 - FinanceBill.tds_paise
+                - func.coalesce(debited.c.paise, 0)
                 - func.coalesce(bill_paid.c.paise, 0),
             )
             .outerjoin(bill_paid, bill_paid.c.bill_id == FinanceBill.id)
+            .outerjoin(debited, debited.c.bill_id == FinanceBill.id)
             .where(FinanceBill.tenant_id == tenant_id)
         )
     ).all()
@@ -255,7 +266,8 @@ class Books:
 
     # Invoiced before GST, less approved credit notes.
     net_sales: int
-    # Supplier bills before the GST recorded in them, plus approved write-offs.
+    # Supplier bills before the GST recorded in them, less approved debit notes, plus approved
+    # write-offs.
     costs: int
     # Money that left the bank: supplier bill payments, expenses paid from the bank (with their
     # GST) and petty-cash top-ups.
@@ -273,8 +285,42 @@ def _credit_before_gst() -> Any:
     )
 
 
+def _debit_before_gst() -> Any:
+    """A debit note's amount before GST: its share of its bill's (finance/bills.py _before_gst)."""
+    return func.round(
+        FinanceDebitNote.amount_paise
+        * (FinanceBill.amount_paise - FinanceBill.gst_paise).cast(Numeric)
+        / FinanceBill.amount_paise
+    )
+
+
+def _bill_costs(tenant_id: int, start: date, end: date) -> Any:
+    """Supplier bills before their recorded GST between two days, with approved debit notes taken
+    off on their own day: a subquery with vendor, day and paise. An opening balance is no cost."""
+    return union_all(
+        select(
+            FinanceBill.vendor.label("vendor"),
+            FinanceBill.bill_date.label("day"),
+            (FinanceBill.amount_paise - FinanceBill.gst_paise).cast(Numeric).label("paise"),
+        ).where(
+            FinanceBill.tenant_id == tenant_id,
+            FinanceBill.opening.is_(False),
+            FinanceBill.bill_date.between(start, end),
+        ),
+        select(FinanceBill.vendor, FinanceDebitNote.noted_on, -_debit_before_gst())
+        .join(FinanceBill, FinanceBill.id == FinanceDebitNote.bill_id)
+        .where(
+            FinanceDebitNote.tenant_id == tenant_id,
+            FinanceDebitNote.status == "approved",
+            FinanceBill.opening.is_(False),
+            FinanceDebitNote.noted_on.between(start, end),
+        ),
+    ).subquery()
+
+
 async def books(db: AsyncSession, tenant_id: int, start: date, end: date) -> Books:
     """Sales, costs and money paid out between two days, both included."""
+    billed = _bill_costs(tenant_id, start, end)
     taxable, credit_taxable, write_offs, bills, paid, topped = await _figures(
         db,
         select(func.coalesce(func.sum(FinanceInvoice.taxable_paise), 0)).where(
@@ -301,11 +347,7 @@ async def books(db: AsyncSession, tenant_id: int, start: date, end: date) -> Boo
             FinanceCreditNote.kind == "write-off",
             FinanceCreditNote.noted_on.between(start, end),
         ),
-        select(func.coalesce(func.sum(FinanceBill.amount_paise - FinanceBill.gst_paise), 0)).where(
-            FinanceBill.tenant_id == tenant_id,
-            FinanceBill.opening.is_(False),
-            FinanceBill.bill_date.between(start, end),
-        ),
+        select(func.coalesce(func.sum(billed.c.paise), 0)).select_from(billed),
         select(func.coalesce(func.sum(FinanceBillPayment.amount_paise), 0)).where(
             FinanceBillPayment.tenant_id == tenant_id,
             FinanceBillPayment.paid_on.between(start, end),
@@ -365,16 +407,12 @@ async def sales_by_customer(
 async def costs_by_vendor(
     db: AsyncSession, tenant_id: int, start: date, end: date
 ) -> dict[str, int]:
-    """Supplier bills before their recorded GST, between two days, by vendor."""
+    """Supplier bills before their recorded GST less approved debit notes, between two days, by
+    vendor."""
+    billed = _bill_costs(tenant_id, start, end)
     rows = (
         await db.execute(
-            select(FinanceBill.vendor, func.sum(FinanceBill.amount_paise - FinanceBill.gst_paise))
-            .where(
-                FinanceBill.tenant_id == tenant_id,
-                FinanceBill.opening.is_(False),
-                FinanceBill.bill_date.between(start, end),
-            )
-            .group_by(FinanceBill.vendor)
+            select(billed.c.vendor, func.sum(billed.c.paise)).group_by(billed.c.vendor)
         )
     ).all()
     return {str(vendor): int(amount or 0) for vendor, amount in rows}
@@ -393,6 +431,7 @@ class DayMoney:
 async def daily(db: AsyncSession, tenant_id: int, start: date, end: date) -> dict[date, DayMoney]:
     """The books day by day between two days, both included. Days with nothing are left out."""
     days: dict[date, dict[str, int]] = {}
+    billed = _bill_costs(tenant_id, start, end)
 
     def add(rows: Any, key: str, sign: int = 1) -> None:
         for day, amount in rows:
@@ -463,18 +502,7 @@ async def daily(db: AsyncSession, tenant_id: int, start: date, end: date) -> dic
     )
     add(
         (
-            await db.execute(
-                select(
-                    FinanceBill.bill_date,
-                    func.sum(FinanceBill.amount_paise - FinanceBill.gst_paise),
-                )
-                .where(
-                    FinanceBill.tenant_id == tenant_id,
-                    FinanceBill.opening.is_(False),
-                    FinanceBill.bill_date.between(start, end),
-                )
-                .group_by(FinanceBill.bill_date)
-            )
+            await db.execute(select(billed.c.day, func.sum(billed.c.paise)).group_by(billed.c.day))
         ).all(),
         "costs",
     )
@@ -498,7 +526,8 @@ async def daily(db: AsyncSession, tenant_id: int, start: date, end: date) -> dic
 class Gst:
     """GST in the books for a span of days, in paise: charged on invoices, taken off by approved
     credit notes (their share of the invoice's GST; write-offs give no GST back), and recorded on
-    supplier bills and expenses, split into input credit and credit blocked under Section 17(5)."""
+    supplier bills (less approved debit notes) and expenses, split into input credit and credit
+    blocked under Section 17(5)."""
 
     output: int
     credit_notes: int
@@ -575,6 +604,8 @@ async def _gst_by_month(
     # Bills and expenses in one read. An expense is entered before GST, with its rate: the GST on it
     # is input credit, as on the company's own GST page.
     bill_month, spent_month = _month_of(FinanceBill.bill_date), _month_of(FinanceExpense.spent_on)
+    noted_month = _month_of(FinanceDebitNote.noted_on)
+    debit_gst = FinanceDebitNote.amount_paise - _debit_before_gst()
     for first, taken, blocked, bare in (
         await db.execute(
             union_all(
@@ -590,6 +621,21 @@ async def _gst_by_month(
                     span(FinanceBill.bill_date),
                 )
                 .group_by(bill_month),
+                # An approved debit note gives back its share of the credit its bill took.
+                select(
+                    noted_month,
+                    -func.sum(debit_gst).filter(FinanceBill.itc_blocked.is_(False)),
+                    -func.sum(debit_gst).filter(FinanceBill.itc_blocked.is_(True)),
+                    literal(0),
+                )
+                .join(FinanceBill, FinanceBill.id == FinanceDebitNote.bill_id)
+                .where(
+                    FinanceDebitNote.tenant_id == tenant_id,
+                    FinanceDebitNote.status == "approved",
+                    FinanceBill.opening.is_(False),
+                    span(FinanceDebitNote.noted_on),
+                )
+                .group_by(noted_month),
                 select(
                     spent_month,
                     func.round(

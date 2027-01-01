@@ -58,6 +58,24 @@ def _key(value: str) -> dict[str, str]:
     return {"Idempotency-Key": value}
 
 
+async def _accountant(
+    client: httpx.AsyncClient, mailbox: Mailbox, owner: Account
+) -> dict[str, str]:
+    """A finance manager's headers: Finance, and no right to change stock."""
+    token = await invite(client, mailbox, owner, "accounts@example.com", "finance_manager")
+    return await accept_new(client, token)
+
+
+async def _money(client: httpx.AsyncClient, owner: Account) -> dict[str, int]:
+    """What the Portfolio says is owed to suppliers, and what the books cost."""
+    summary = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
+    company = summary["companies"][0]
+    return {
+        "payable": round(float(company["money"]["payable"]) * 100),
+        "costs": round(float(company["books"]["current"]["costs"]) * 100),
+    }
+
+
 async def _setup(client: httpx.AsyncClient, mailbox: Mailbox) -> Account:
     owner = await signup(client, mailbox)
     assert (
@@ -271,3 +289,141 @@ async def test_three_way_match_uses_net_amount_excluding_gst(
     )
     assert over.status_code == 201
     assert over.json()["match"] == "bill above goods received"
+
+
+async def test_an_approved_debit_note_comes_off_what_is_owed_everywhere(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    accountant = await _accountant(client, mailbox, owner)
+    today = today_ist()
+    bill = {
+        "vendor": "Gurugram Packaging Co",
+        "vendor_bill_no": "GPC/9",
+        "bill_date": str(today),
+        "due_date": str(today),
+        "amount_paise": 4_500_050,
+        "gst_paise": 450_005,
+    }
+    made = await client.post(
+        "/v1/finance/bills", headers={**owner.headers, **_key("dn-b")}, json=bill
+    )
+    assert made.status_code == 201, made.text
+    url = f"/v1/finance/bills/{made.json()['id']}"
+    before = await _money(client, owner)
+    note = {"amount_paise": 50_050, "reason": "Short delivery"}
+    raised = await client.post(
+        f"{url}/debit-notes", headers={**owner.headers, **_key("dn-1")}, json=note
+    )
+    assert raised.status_code == 201, raised.text
+    # It waits: nothing moves until someone else approves it.
+    assert raised.json()["due_paise"] == 4_500_050
+    assert await _money(client, owner) == before
+    again = await client.post(
+        f"{url}/debit-notes", headers={**owner.headers, **_key("dn-1")}, json=note
+    )
+    assert again.status_code == 200 and len(again.json()["debit_notes"]) == 1
+    waiting = raised.json()["debit_notes"][0]
+    assert waiting["number"].startswith("DBN-") and waiting["before_gst_paise"] == 45_045
+    approve = f"/v1/finance/debit-notes/{waiting['id']}/approve"
+    own = await client.post(approve, headers=owner.headers)
+    assert own.status_code == 403 and own.json()["error"]["code"] == "self_approval"
+    approved = await client.post(approve, headers=accountant)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["due_paise"] == 4_450_000
+    assert approved.json()["debited_paise"] == 50_050
+    twice = await client.post(approve, headers=accountant)
+    assert twice.status_code == 409
+
+    after = await _money(client, owner)
+    assert after["payable"] == before["payable"] - 50_050
+    assert after["costs"] == before["costs"] - 45_045
+    # No more than what is left can be paid, or taken off.
+    pay = {**PAYMENT, "paid_on": str(today), "amount_paise": 4_450_001}
+    over = await client.post(f"{url}/payments", headers={**owner.headers, **_key("dn-p")}, json=pay)
+    assert over.status_code == 422 and over.json()["error"]["code"] == "over_payment"
+    too_much = await client.post(
+        f"{url}/debit-notes",
+        headers={**owner.headers, **_key("dn-2")},
+        json={**note, "amount_paise": 4_450_001},
+    )
+    assert too_much.status_code == 422 and too_much.json()["error"]["code"] == "over_debit"
+
+
+async def test_a_debit_note_is_checked_again_when_approved_and_can_be_rejected(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await signup(client, mailbox)
+    accountant = await _accountant(client, mailbox, owner)
+    today = str(today_ist())
+    bill = {**BILL, "po_key": None, "bill_date": today, "due_date": today}
+    made = await client.post(
+        "/v1/finance/bills", headers={**owner.headers, **_key("rj-b")}, json=bill
+    )
+    url = f"/v1/finance/bills/{made.json()['id']}"
+    raised = await client.post(
+        f"{url}/debit-notes",
+        headers={**owner.headers, **_key("rj-1")},
+        json={"amount_paise": 100_000, "reason": "Damaged"},
+    )
+    note = raised.json()["debit_notes"][0]
+    paid = await client.post(
+        f"{url}/payments",
+        headers={**owner.headers, **_key("rj-p")},
+        json={**PAYMENT, "paid_on": today},
+    )
+    assert paid.status_code == 201, paid.text
+    late = await client.post(f"/v1/finance/debit-notes/{note['id']}/approve", headers=accountant)
+    assert late.status_code == 422 and late.json()["error"]["code"] == "over_debit"
+    rejected = await client.post(
+        f"/v1/finance/debit-notes/{note['id']}/reject",
+        headers=accountant,
+        json={"reason": "Already paid"},
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["due_paise"] == 80_000
+    assert rejected.json()["debit_notes"][0]["status"] == "rejected"
+    # Another company sees no such note.
+    other = await signup(client, mailbox, "other@example.com")
+    foreign = await client.post(
+        f"/v1/finance/debit-notes/{note['id']}/approve", headers=other.headers
+    )
+    assert foreign.status_code == 404
+
+
+async def test_finance_reads_orders_without_stock_rights_and_an_excess_bill_is_held(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await _setup(client, mailbox)
+    accountant = await _accountant(client, mailbox, owner)
+    ledger = await client.get("/v1/operations/ledger", headers=accountant)
+    assert ledger.status_code == 403
+    goods = await client.get("/v1/finance/goods", headers=accountant)
+    assert goods.status_code == 200, goods.text
+    order = next(row for row in goods.json()["orders"] if row["id"] == "po-1")
+    assert order["vendor"] == BILL["vendor"]
+    assert order["lines"] == [{"qty": 100.0, "received": 40.0, "rate_paise": 4500}]
+    assert goods.json()["items"] == [{"name": BOX["name"], "hsn": BOX["hsn"]}]
+    # 40 received, at the item's own rate.
+    assert goods.json()["stock_value_paise"] == 40 * 2800
+    created = await client.post(
+        "/v1/finance/bills",
+        headers={**accountant, **_key("x-1")},
+        json={**BILL, "amount_paise": 200_000},
+    )
+    assert created.status_code == 201, created.text
+    url = f"/v1/finance/bills/{created.json()['id']}"
+    assert created.json()["match"] == "bill above goods received"
+    held = await client.post(f"{url}/payments", headers={**accountant, **_key("x-p")}, json=PAYMENT)
+    assert held.status_code == 422 and held.json()["error"]["code"] == "payment_held"
+    # A debit note for the goods that never came frees it.
+    raised = await client.post(
+        f"{url}/debit-notes",
+        headers={**accountant, **_key("x-dn")},
+        json={"amount_paise": 20_000, "reason": "Billed for more than came"},
+    )
+    note = raised.json()["debit_notes"][0]
+    freed = await client.post(
+        f"/v1/finance/debit-notes/{note['id']}/approve", headers=owner.headers
+    )
+    assert freed.json()["match"] == "matched" and freed.json()["due_paise"] == 180_000

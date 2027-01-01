@@ -35,18 +35,15 @@ import { addDays } from "@/lib/stores/projects-store";
 import { monthEnd, monthEndChecks } from "@/lib/finance/month-end";
 import { EXPENSE_CATEGORIES, gstSummary, pettyCashBalance } from "@/lib/stores/finance-store";
 import { moveBudget, syncBudgetLines } from "@/lib/finance/finance-records";
-import { addBill, recordBillPayment, setBlockedCredit, syncBills } from "@/lib/finance/bill-records";
+import { addBill, decideDebitNote, raiseDebitNote, recordBillPayment, setBlockedCredit, syncBills } from "@/lib/finance/bill-records";
 import { addFundRequest, approveFundRequest, rejectFundRequest, syncFundRequests } from "@/lib/finance/fund-records";
 import { setPeriodLock, syncCompanyRules } from "@/lib/company/company-rules-records";
 import { approveCreditNote, createInvoice, raiseCreditNote, recordInvoicePayment, syncInvoices } from "@/lib/finance/invoice-records";
 import { linkedLabel, useCrmLinkOptions } from "@/lib/crm/record-links";
 import { RecordDocuments } from "@/components/shared/record-documents";
-import { stockOn, useOperationsStore } from "@/lib/stores/operations-store";
-import { syncOperations } from "@/lib/operations/operations-records";
+import { orderedValue, receivedValue, syncGoods, useGoodsStore } from "@/lib/finance/goods";
 import { useVendorsStore } from "@/lib/stores/vendors-store";
-import { threeWayMatch } from "@/lib/finance/three-way-match";
-import { workflowRules } from "@/lib/stores/workflow-rules-store";
-import { FUND_OWNER_LIMIT, GST_RATES, agingBucket, billDue, billsOf, contraToBank, creditBeforeGst, gstRateLabel, dueAmount, bookPayments, cashFlowByMonth, fiscalPeriod, invoiceStatus, invoiceTotals, profitAndLoss, useFinanceStore, type CreditNote, type FundRequest, type Invoice, type InvoiceLine, isExpired, type Quotation, type QuotationAnswer, type AccountMaster, type VendorMaster, type CustomerMaster, type CostCenter } from "@/lib/stores/finance-store";
+import { FUND_OWNER_LIMIT, GST_RATES, agingBucket, billDue, billsOf, contraToBank, creditBeforeGst, debitNotesOn, gstRateLabel, dueAmount, bookPayments, cashFlowByMonth, fiscalPeriod, invoiceStatus, invoiceTotals, profitAndLoss, useFinanceStore, type CreditNote, type FundRequest, type Invoice, type InvoiceLine, isExpired, type Quotation, type QuotationAnswer, type AccountMaster, type VendorMaster, type CustomerMaster, type CostCenter } from "@/lib/stores/finance-store";
 import { todayIso } from "@/lib/today";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
@@ -91,12 +88,8 @@ export function FinanceWorkspace() {
     syncFundRequests().catch((error: unknown) => toast.warning(`Fund requests not loaded from the server: ${message(error)}`));
     syncBudgetLines().catch((error: unknown) => toast.warning(`Budget not loaded from the server: ${message(error)}`));
     books.syncBooks().catch((error: unknown) => toast.warning(`Expenses, bank lines and cash not loaded from the server: ${message(error)}`));
-    // The bill form matches a bill to a purchase order, so the orders load here too.
-    // Only load operations data when the user has the stock:adjust permission; accountants
-    // without it would get a 403 toast on every page load.
-    if (can(session, "stock:adjust")) {
-      syncOperations().catch(() => {/* PO data is optional for Finance */});
-    }
+    // A bill is matched to its purchase order and the Balance Sheet counts stock, for everyone with Finance.
+    syncGoods().catch((error: unknown) => toast.warning(`Purchase orders and stock value not loaded from the server: ${message(error)}`));
   }, [session.permissions]);
   const invoices = useFinanceStore((state) => state.invoices);
   const creditNotes = useFinanceStore((state) => state.creditNotes);
@@ -211,12 +204,17 @@ function PayablesView({ me }: { me: string }) {
   /** A vendor's payment terms set the due date: the bill date plus its days. Vendors without terms use 30 days. */
   function chooseVendor(name: string) {
     setVendor(name);
+    setPoId("");
     const days = vendors.find((v) => v.name === name)?.paymentTermsDays ?? 30;
     setDueDate(addDays(today, days));
   }
   const [poId, setPoId] = React.useState("");
-  const purchaseOrders = useOperationsStore((state) => state.purchaseOrders);
+  const purchaseOrders = useGoodsStore((state) => state.orders);
+  const nameKey = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+  const vendorOrders = purchaseOrders.filter((order) => nameKey(order.vendor) === nameKey(vendor));
   const vendors = useVendorsStore((state) => state.vendors);
+  // The vendor list, then any vendor an order was raised on that is not in it.
+  const vendorNames = [...new Map([...vendors.map((v) => v.name), ...purchaseOrders.map((o) => o.vendor)].reverse().map((name) => [nameKey(name), name])).values()].reverse();
   const [payAmounts, setPayAmounts] = React.useState<Record<string, string>>({});
 
   React.useEffect(() => {
@@ -248,15 +246,15 @@ function PayablesView({ me }: { me: string }) {
       <Card>
         <CardHeader><CardTitle className="text-base">Record a bill</CardTitle></CardHeader>
         <CardContent className="grid gap-3">
-          <p className="text-xs text-muted-foreground">A bill is what the company owes a vendor. Where the company deducts TDS, enter it with its section: the vendor is then owed the bill less the TDS, which the company deposits with the government. Pay it in one or more payments; each payment cannot be more than the amount still owed.</p>
-          <div className="grid gap-3 sm:grid-cols-5">
-            <div className="flex flex-col gap-1.5"><Label htmlFor="bill-vendor">Vendor</Label><select id="bill-vendor" className={selectClass} value={vendor} onChange={(e) => chooseVendor(e.target.value)}><option value="">Vendor…</option>{vendors.map((v) => <option key={v.id} value={v.name}>{v.name}</option>)}</select></div>
+          <p className="text-xs text-muted-foreground">A bill is what the company owes a vendor. Where the company deducts TDS, enter it with its section: the vendor is then owed the bill less the TDS, which the company deposits with the government. Pay it in one or more payments; each payment cannot be more than the amount still owed. A bill for a purchase order is paid only when it agrees, before GST, with the goods received on that order.</p>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+            <div className="flex flex-col gap-1.5"><Label htmlFor="bill-vendor">Vendor</Label><select id="bill-vendor" className={selectClass} value={vendor} onChange={(e) => chooseVendor(e.target.value)}><option value="">Vendor…</option>{vendorNames.map((name) => <option key={name}>{name}</option>)}</select></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="bill-no">Vendor&apos;s bill no.</Label><Input id="bill-no" value={vendorBillNo} onChange={(e) => setVendorBillNo(e.target.value)} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="bill-amount">Amount with GST (₹)</Label><Input id="bill-amount" type="number" min={0} value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="bill-gst">GST in this bill (₹)</Label><Input id="bill-gst" type="number" min={0} placeholder="As on the bill" value={gst} onChange={(e) => setGst(e.target.value)} /><label className="flex items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" disabled={!(Number(gst) > 0)} checked={itcBlocked && Number(gst) > 0} onChange={(e) => setItcBlocked(e.target.checked)} />Credit blocked (food, cars, personal use)</label></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="bill-tds">TDS deducted (₹)</Label><div className="flex gap-1"><Input id="bill-tds" type="number" min={0} placeholder="0" value={tds} onChange={(e) => setTds(e.target.value)} /><select aria-label="TDS section" className={selectClass} value={tdsSection} onChange={(e) => setTdsSection(e.target.value)}>{["194C", "194J", "194I", "194H", "194Q", "194A"].map((code) => <option key={code}>{code}</option>)}</select></div></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="bill-due">Due date</Label><Input id="bill-due" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></div>
-            <div className="flex flex-col gap-1.5"><Label htmlFor="bill-po">Purchase order (optional)</Label><select id="bill-po" className={selectClass} value={poId} onChange={(e) => setPoId(e.target.value)}><option value="">No order</option>{purchaseOrders.map((o) => <option key={o.id} value={o.id}>{o.number} · {o.vendor}</option>)}</select></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="bill-po">Purchase order (optional)</Label><select id="bill-po" className={selectClass} value={poId} disabled={!vendorOrders.length} onChange={(e) => setPoId(e.target.value)}><option value="">{!vendor ? "Choose the vendor first" : vendorOrders.length ? "No order" : "No orders with this vendor"}</option>{vendorOrders.map((o) => <option key={o.id} value={o.id}>{o.number} · received {money(receivedValue(o))} of {money(orderedValue(o))}</option>)}</select></div>
             <SavingButton className="self-end" disabled={!vendor || !vendorBillNo || !(Number(amount) > 0) || Number(gst) >= Number(amount) || Number(tds) >= Number(amount) - (Number(gst) || 0)} onClick={create}>Record bill</SavingButton>
           </div>
         </CardContent>
@@ -269,24 +267,25 @@ function PayablesView({ me }: { me: string }) {
               {bills.length === 0 ? <tr><td colSpan={7} className="px-4 py-6 text-center text-muted-foreground">No bills yet.</td></tr> : null}
               {bills.map((bill) => {
                 const paid = bill.payments.reduce((sum, item) => sum + item.amount, 0);
-                const owed = Math.round((bill.amount - (bill.tds ?? 0) - paid) * 100) / 100;
+                const owed = billDue(bill);
+                const debited = debitNotesOn([bill]).amount;
                 const status = owed <= 0 ? "paid" : bill.dueDate < today ? "overdue" : paid > 0 ? "part paid" : "open";
                 const order = purchaseOrders.find((o) => o.id === bill.poId);
-                const match = threeWayMatch(bill.amount - (bill.gst ?? 0), order, workflowRules().matchTolerancePercent);
-                const held = bill.poId !== undefined && !match.matched && owed > 0;
+                const matched = bill.match === "matched";
+                const held = bill.poId !== undefined && !matched && owed > 0;
                 return (
                   <tr key={bill.id} className="border-b border-border last:border-0">
                     <td className="px-4 py-3 font-medium">{bill.number}<span className="block text-xs font-normal text-muted-foreground">{bill.vendor} · {bill.vendorBillNo}</span></td>
                     <td className="px-4 py-3">{bill.dueDate}</td>
-                    <td className="px-4 py-3 text-right tabular-nums">{money(bill.amount)}{bill.gst ? <span className="block text-xs text-muted-foreground">GST {money(bill.gst)} · <button type="button" className="underline-offset-2 hover:underline" title="Section 17(5): GST on food, cars and personal use cannot be taken as input credit" onClick={() => void toggleBlocked(bill.id, !bill.itcBlocked)}>{bill.itcBlocked ? "credit blocked" : "credit taken"}</button></span> : null}{bill.tds ? <span className="block text-xs text-muted-foreground">TDS {money(bill.tds)}{bill.tdsSection ? ` · ${bill.tdsSection}` : ""}</span> : null}</td>
+                    <td className="px-4 py-3 text-right tabular-nums">{money(bill.amount)}{bill.gst ? <span className="block text-xs text-muted-foreground">GST {money(bill.gst)} · <button type="button" className="underline-offset-2 hover:underline" title="Section 17(5): GST on food, cars and personal use cannot be taken as input credit" onClick={() => void toggleBlocked(bill.id, !bill.itcBlocked)}>{bill.itcBlocked ? "credit blocked" : "credit taken"}</button></span> : null}{bill.tds ? <span className="block text-xs text-muted-foreground">TDS {money(bill.tds)}{bill.tdsSection ? ` · ${bill.tdsSection}` : ""}</span> : null}{debited ? <span className="block text-xs text-muted-foreground">Debit notes −{money(debited)}</span> : null}</td>
                     <td className="px-4 py-3 text-right tabular-nums">{money(owed)}</td>
                     <td className="px-4 py-3"><Badge variant={status === "paid" ? "success" : status === "overdue" ? "danger" : "warning"}>{status}</Badge></td>
-                    <td className="px-4 py-3 text-xs">{order ? <span className={match.matched ? "text-success" : "text-warning"}>{order.number}: {match.status}</span> : <span className="text-muted-foreground">no order</span>}</td>
+                    <td className="min-w-[170px] px-4 py-3 text-xs">{bill.poId ? <span className={matched ? "text-success" : "text-warning"}>{order?.number ?? "Its order"}: {bill.match}{held ? <span className="block text-muted-foreground">Payment held</span> : null}</span> : <span className="text-muted-foreground">no order</span>}</td>
                     <td className="px-4 py-3">
                       {owed > 0 ? (
                         <div className="flex items-center gap-2">
                           <Input aria-label={`Amount to pay on ${bill.number}`} type="number" min={0} className="h-8 w-28" value={payAmounts[bill.id] ?? ""} onChange={(e) => setPayAmounts((current) => ({ ...current, [bill.id]: e.target.value }))} />
-                          <SavingButton size="sm" variant="secondary" disabled={held || !(Number(payAmounts[bill.id]) > 0)} title={held ? `Held: ${match.status}` : undefined} onClick={() => pay(bill.id)}>Pay</SavingButton>
+                          <SavingButton size="sm" variant="secondary" disabled={held || !(Number(payAmounts[bill.id]) > 0)} title={held ? `Held: ${bill.match}` : undefined} onClick={() => pay(bill.id)}>Pay</SavingButton>
                         </div>
                       ) : <span className="text-xs text-muted-foreground">Settled</span>}
                     </td>
@@ -563,12 +562,13 @@ function GstView() {
             <p className="text-xs text-muted-foreground">Summary for GSTR-3B filing. Due by the 20th of the next month. This return covers output tax, input tax credit (ITC) and net liability.</p>
             {(() => {
               const monthBills = bills.filter((b) => b.date.startsWith(month));
-              const blockedItc = monthBills.filter((b) => b.itcBlocked).reduce((s, b) => s + (b.gst ?? 0), 0);
-              const eligibleItc = monthBills.filter((b) => !b.itcBlocked).reduce((s, b) => s + (b.gst ?? 0), 0);
+              const reversed = (blocked: boolean) => debitNotesOn(bills.filter((b) => Boolean(b.itcBlocked) === blocked), (date) => date.startsWith(month)).gst;
+              const blockedItc = monthBills.filter((b) => b.itcBlocked).reduce((s, b) => s + (b.gst ?? 0), 0) - reversed(true);
+              const eligibleItc = monthBills.filter((b) => !b.itcBlocked).reduce((s, b) => s + (b.gst ?? 0), 0) - reversed(false);
               const expItc = expenses.filter((e) => e.date.startsWith(month)).reduce((s, e) => s + e.amount * (e.gstRate / 100), 0);
               return <>
                 <div className="flex justify-between border-b border-border pb-1"><span>Output tax liability (after credit notes)</span><span className="tabular-nums">{money(summary.outputTax)}</span></div>
-                <div className="flex justify-between border-b border-border pb-1"><span>Eligible ITC (bills)</span><span className="tabular-nums">{money(eligibleItc)}</span></div>
+                <div className="flex justify-between border-b border-border pb-1"><span>Eligible ITC (bills, less debit notes)</span><span className="tabular-nums">{money(eligibleItc)}</span></div>
                 <div className="flex justify-between border-b border-border pb-1"><span>ITC on expenses</span><span className="tabular-nums">{money(Math.round(expItc * 100) / 100)}</span></div>
                 {blockedItc > 0 ? <div className="flex justify-between border-b border-border pb-1 text-warning"><span>Blocked ITC (Sec 17(5))</span><span className="tabular-nums">{money(blockedItc)}</span></div> : null}
                 <div className="flex justify-between font-semibold"><span>Net GST payable</span><span className="tabular-nums">{summary.netPayable < 0 ? <Badge variant="success">ITC carry-forward {money(Math.abs(summary.netPayable))}</Badge> : money(summary.netPayable)}</span></div>
@@ -584,8 +584,8 @@ function GstView() {
 /**
  * The figures the Balance Sheet, Trial Balance and Financial Ratios are built from, worked out once so the three agree.
  * Every figure comes from a record: cash at bank from the cash flow closing balance, cash in hand from the petty cash
- * float (top-ups less what was paid from it), receivables from invoices still owed, stock at the item rate, payables
- * from bills still owed, and GST from the GST on invoices less approved credit notes and input tax. `pnl.profit` is the
+ * float (top-ups less what was paid from it), receivables from invoices still owed, stock at the item rate (the server's one figure, as in Operations and the Portfolio), payables
+ * from bills still owed after approved debit notes, and GST from the GST on invoices less approved credit notes and input tax. `pnl.profit` is the
  * profit to date before payroll; locked HR payroll runs are a cost still owed, because the books do not record their payment.
  */
 function useBookFigures() {
@@ -597,8 +597,7 @@ function useBookFigures() {
   const expenses = useFinanceStore((state) => state.expenses);
   const topUps = useFinanceStore((state) => state.pettyCashTopUps);
   const shareCapital = useFinanceStore((state) => state.shareCapital);
-  const items = useOperationsStore((state) => state.items);
-  const movements = useOperationsStore((state) => state.movements);
+  const stock = useGoodsStore((state) => state.stockValue);
   const payrollRuns = useHrPeopleStore((state) => state.payrollRuns);
   const contra = useFinanceStore((state) => state.contraEntries);
   const pnl = profitAndLoss(invoices, creditNotes, bills, expenses);
@@ -607,16 +606,15 @@ function useBookFigures() {
   // A top-up leaves the bank but stays the company's money, as cash in hand.
   const cashInHand = pettyCashBalance(topUps, expenses) - contraToBank(contra);
   const receivables = invoices.filter((i) => !i.cancelled).reduce((sum, i) => sum + dueAmount(i, creditNotes), 0);
-  const stock = items.reduce((sum, item) => sum + stockOn(movements, item.id) * item.rate, 0);
   const payables = bills.reduce((sum, bill) => sum + billDue(bill), 0);
   // All TDS taken off bills: recording a challan does not record the money leaving the bank, so it is not taken off here.
   const tdsPayable = bills.reduce((sum, b) => sum + (b.tds ?? 0), 0);
   const outputTax = invoices.filter((i) => !i.cancelled && !i.opening).reduce((sum, inv) => { const t = invoiceTotals(inv); return sum + t.cgst + t.sgst + t.igst; }, 0);
   const creditTax = creditNotes.filter((n) => n.status === "approved" && n.kind !== "write-off").reduce((sum, n) => { const inv = invoices.find((i) => i.id === n.invoiceId); if (!inv) return sum; const t = invoiceTotals(inv); return t.total > 0 ? sum + n.amount * ((t.cgst + t.sgst + t.igst) / t.total) : sum; }, 0);
   const expenseTax = expenses.reduce((sum, e) => sum + e.amount * (e.gstRate / 100), 0);
-  const inputTax = expenseTax + bills.filter((b) => !b.itcBlocked).reduce((sum, b) => sum + (b.gst ?? 0), 0);
+  const inputTax = expenseTax + bills.filter((b) => !b.itcBlocked).reduce((sum, b) => sum + (b.gst ?? 0), 0) - debitNotesOn(bills.filter((b) => !b.itcBlocked)).gst;
   // Profit leaves all bill GST out of costs, so in a trial balance the GST on every bill, ITC blocked or not, is debited here.
-  const gstPaid = expenseTax + bills.reduce((sum, b) => sum + (b.gst ?? 0), 0);
+  const gstPaid = expenseTax + bills.reduce((sum, b) => sum + (b.gst ?? 0), 0) - debitNotesOn(bills).gst;
   const gstPayable = Math.round((outputTax - creditTax - inputTax) * 100) / 100;
   const lockedPayroll = payrollRuns.filter((r) => r.status === "locked").reduce((sum, r) => sum + r.net, 0);
   return { pnl, shareCapital, cash, cashInHand, receivables, stock, payables, tdsPayable, outputTax, creditTax, gstPaid, gstPayable, lockedPayroll };
@@ -707,13 +705,13 @@ function BalanceSheetView() {
           {sheet.difference !== 0 && (
             <div className="mt-4 rounded-md border border-warning-border bg-warning-muted p-3 text-sm">
               <span className="font-semibold">Difference to reconcile: {money(Math.abs(sheet.difference))}</span>
-              <span className="ml-2 text-muted-foreground">— check opening balances, fixed assets, or other missing entries.</span>
+              <span className="ml-2 text-muted-foreground">— check opening balances, fixed assets, or other missing entries.{sheet.stock > 0 ? ` Bills are a cost in full when recorded, so the ${money(sheet.stock)} of stock still held is part of this difference.` : ""}</span>
             </div>
           )}
         </CardContent>
       </Card>
 
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Kpi label="Total equity" value={money(sheet.equity)} detail={`Capital ${money(sheet.shareCapital)} + Reserves`} />
         <Kpi label="Total assets" value={money(sheet.assets)} detail="Cash, receivables and stock" />
         <Kpi label="Net working capital" value={money(sheet.assets - sheet.liabilities)} detail="Current assets − current liabilities" tone={sheet.assets - sheet.liabilities < 0 ? "warning" : undefined} />
@@ -861,7 +859,7 @@ function CashFlowView({ me }: { me: string }) {
       <Card>
         <CardHeader><CardTitle className="text-base">Bank movement not in the books</CardTitle></CardHeader>
         <CardContent className="grid gap-3 text-sm">
-          <div className="grid gap-3 sm:grid-cols-5">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             <Input aria-label="Bank movement date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
             <Input aria-label="Bank movement description" placeholder="e.g. Bank charges, September" value={description} onChange={(e) => setDescription(e.target.value)} />
             <Input aria-label="Bank movement amount" type="number" min={0} placeholder="Amount ₹" value={amount} onChange={(e) => setAmount(e.target.value)} />
@@ -898,7 +896,7 @@ function ProfitLossView() {
     ["Sales (ex-GST)", pnl.sales, false],
     ["Less approved credit notes (ex-GST)", -pnl.credits || 0, false],
     ["Net sales", pnl.netSales, true],
-    ["Less bills recorded (ex-GST)", -pnl.billCosts || 0, false],
+    ["Less bills, after approved debit notes (ex-GST)", -pnl.billCosts || 0, false],
     ["Less expenses", -pnl.expenseCosts || 0, false],
     ["Less bad debt written off", -pnl.writeOffs || 0, false],
     ["Profit before payroll", pnl.profit, true],
@@ -919,7 +917,7 @@ function ProfitLossView() {
             {from || to ? <Button size="sm" variant="ghost" onClick={() => { setFrom(""); setTo(""); }}>Clear period</Button> : null}
           </div>
           <p className="text-xs text-muted-foreground">
-            Sales are shown without GST. A credit note reduces sales by its share of the invoice before GST. Bills are costs at their amount before GST. Expenses are costs at their entered amount. Payroll costs come from locked HR payroll runs; paid employee reimbursements are from HR expenses.
+            Sales are shown without GST. A credit note reduces sales by its share of the invoice before GST. Bills are costs at their amount before GST, less approved debit notes. Expenses are costs at their entered amount. Payroll costs come from locked HR payroll runs; paid employee reimbursements are from HR expenses.
           </p>
           <table className="w-full text-sm tabular-nums">
             <tbody>
@@ -1001,7 +999,7 @@ function PayrollHrCostsView() {
 
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Kpi label="Payroll (locked)" value={money(totalPayrollNet)} detail={`${locked.length} months · ${activeCount} employees`} href={to("hr-costs")} />
         <Kpi label="Gross pay (locked)" value={money(totalPayrollGross)} detail={`Deductions ${money(totalDeductions)}`} />
         <Kpi label="Reimbursements pending" value={money(pendingAmount)} detail={`${approved.length} claims approved, awaiting payment`} tone={approved.length > 0 ? "warning" : undefined} />
@@ -1094,7 +1092,7 @@ function IncomeView() {
 
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Kpi label="Revenue (ex-GST)" value={money(taxable)} detail={monthLabel(month)} href={to("income")} />
         <Kpi label="GST collected" value={money(gstCollected)} detail="Output tax" />
         <Kpi label="Credit notes" value={money(credited)} detail="Approved this month, ex-GST" tone={credited > 0 ? "warning" : undefined} />
@@ -1181,7 +1179,7 @@ function TdsComplianceView({ me }: { me: string }) {
 
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Kpi label="TDS deducted" value={money(totalTds)} detail={monthLabel(month)} />
         <Kpi label="Bills with TDS" value={String(inMonth.length)} detail={`${sections.length} sections`} />
         <Kpi label="Deposits to record" value={String(open.length)} detail={`${open.filter((row) => row.status === "overdue").length} past the due date`} tone={open.some((row) => row.status === "overdue") ? "warning" : undefined} />
@@ -1294,7 +1292,7 @@ function FixedAssetsView({ me }: { me: string }) {
 
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Kpi label="Total cost" value={money(totalCost)} detail={`${assets.length} assets`} />
         <Kpi label="Book value" value={money(totalBv)} detail="Net of depreciation" />
         <Kpi label="Accumulated depreciation" value={money(totalDep)} detail="Since purchase" />
@@ -1383,50 +1381,64 @@ function FixedAssetDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (a: 
   );
 }
 
-/** Debit notes: adjustments to vendor bills (counterpart of customer credit notes). */
+/** Debit notes: what a vendor takes off its bill (counterpart of customer credit notes), kept on the server. */
 function DebitNotesView({ me }: { me: string }) {
   const bills = useFinanceStore((state) => state.bills);
   const canEdit = can(useSession(), "billing:manage");
-  const own = useFinanceStore((state) => state.debitNotes);
-  const raise = useFinanceStore((state) => state.raiseDebitNote);
-  const approveNote = useFinanceStore((state) => state.approveDebitNote);
-  const { shown, counted: notes } = besideExamples(own, EXAMPLE_DEBIT_NOTES);
+  // Notes from before they reached the books: shown as the records they are, never counted.
+  const earlier = useFinanceStore((state) => state.debitNotes);
+  const own = bills.flatMap((bill) => (bill.debitNotes ?? []).map((note) => ({ ...note, bill }))).sort((a, b) => b.date.localeCompare(a.date) || Number(b.id) - Number(a.id));
+  const examples = EXAMPLE_DEBIT_NOTES;
+  const totals = own.length ? own : examples;
   const [billId, setBillId] = React.useState("");
   const [amount, setAmount] = React.useState("");
   const [reason, setReason] = React.useState("");
+  const [rejecting, setRejecting] = React.useState<{ id: string; number: string } | null>(null);
+  const [why, setWhy] = React.useState("");
+  const bill = bills.find((item) => item.id === billId);
+  const waiting = (bill?.debitNotes ?? []).filter((note) => note.status === "pending").reduce((sum, note) => sum + note.amount, 0);
 
-  function create() {
-    const problem = raise({ billId, amount: Number(amount), reason }, me);
-    if (problem) { toast.error(problem); return; }
-    toast.success("Debit note raised");
+  async function create() {
+    const problem = await raiseDebitNote({ billId, amount: Number(amount), reason }, me);
+    if (problem) return toast.error(problem);
+    toast.success("Debit note raised. It takes effect once approved by someone else.");
     setBillId(""); setAmount(""); setReason("");
   }
-  function approve(id: string) {
-    const problem = approveNote(id, me);
-    if (problem) toast.error(problem);
-    else toast.success("Debit note approved");
+  async function approve(note: { id: string; number: string }) {
+    const problem = await decideDebitNote(note, { approve: true }, me);
+    if (problem) return toast.error(problem);
+    toast.success(`${note.number} approved and taken off what is owed`);
+  }
+  async function reject() {
+    if (!rejecting) return;
+    const problem = await decideDebitNote(rejecting, { approve: false, reason: why }, me);
+    if (problem) return toast.error(problem);
+    toast.success(`${rejecting.number} rejected`);
+    setRejecting(null); setWhy("");
   }
 
-  const totalPending = notes.filter((n) => n.status === "pending").reduce((s, n) => s + n.amount, 0);
-  const totalApproved = notes.filter((n) => n.status === "approved").reduce((s, n) => s + n.amount, 0);
+  const totalPending = totals.filter((n) => n.status === "pending").reduce((s, n) => s + n.amount, 0);
+  const totalApproved = totals.filter((n) => n.status === "approved").reduce((s, n) => s + n.amount, 0);
+  const statusBadge = (status: string) => <Badge variant={status === "approved" ? "success" : status === "rejected" ? "danger" : "warning"}>{status}</Badge>;
 
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Kpi label="Total debit notes" value={String(notes.length)} detail={`${notes.filter((n) => n.status === "pending").length} pending`} />
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <Kpi label="Total debit notes" value={String(totals.length)} detail={`${totals.filter((n) => n.status === "pending").length} pending`} />
         <Kpi label="Pending amount" value={money(totalPending)} detail="Awaiting approval" tone={totalPending > 0 ? "warning" : undefined} />
-        <Kpi label="Approved amount" value={money(totalApproved)} detail="Not yet taken off what you owe" />
+        <Kpi label="Approved amount" value={money(totalApproved)} detail="Taken off what you owe" />
       </div>
       <Card>
         <CardHeader><CardTitle className="text-base">Raise a debit note</CardTitle></CardHeader>
         <CardContent className="grid gap-3">
-          <p className="text-xs text-muted-foreground">A debit note is raised against a vendor bill when goods are short, defective or the bill amount is wrong. The vendor then owes the company the debit note amount. It needs approval from someone else. For now it is a record only: approving it does not reduce what the bill, the vendor&apos;s ledger or the Balance Sheet show as owed.</p>
+          <p className="text-xs text-muted-foreground">A debit note is raised against a vendor bill when goods are short, defective or the bill amount is wrong. Once someone other than the person who raised it approves it, it comes off what is owed on the bill, and its share of the cost and the GST credit comes off too.</p>
           <div className="grid gap-3 sm:grid-cols-3">
-            <div className="flex flex-col gap-1.5"><Label htmlFor="dn-bill">Against bill</Label><select id="dn-bill" className={selectClass} value={billId} onChange={(e) => setBillId(e.target.value)}><option value="">Choose…</option>{bills.map((b) => <option key={b.id} value={b.id}>{b.number} · {b.vendor}</option>)}</select></div>
-            <div className="flex flex-col gap-1.5"><Label htmlFor="dn-amount">Amount (₹)</Label><Input id="dn-amount" type="number" min={0} value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="dn-bill">Against bill</Label><select id="dn-bill" className={selectClass} value={billId} onChange={(e) => setBillId(e.target.value)}><option value="">Choose…</option>{bills.filter((b) => billDue(b) > 0).map((b) => <option key={b.id} value={b.id}>{b.number} · {b.vendor}</option>)}</select></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="dn-amount">Amount (₹, incl. GST)</Label><Input id="dn-amount" type="number" min={0} value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="dn-reason">Reason</Label><Input id="dn-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Short delivery" /></div>
           </div>
-          <Button className="w-fit" disabled={!canEdit || !billId || !(Number(amount) > 0) || reason.trim().length < 3} onClick={create}>Raise debit note</Button>
+          {bill ? <p className="text-xs text-muted-foreground">{money(billDue(bill))} is still owed on {bill.number}{waiting > 0 ? `, with ${money(waiting)} of debit notes waiting for approval` : ""}.</p> : null}
+          <SavingButton className="w-fit" disabled={!canEdit || !billId || !(Number(amount) > 0) || reason.trim().length < 3} onClick={create}>Raise debit note</SavingButton>
         </CardContent>
       </Card>
       <Card>
@@ -1434,22 +1446,41 @@ function DebitNotesView({ me }: { me: string }) {
           <table className="w-full min-w-[640px] text-sm">
             <thead><tr className="border-b border-border bg-surface-2 text-left text-[11px] uppercase tracking-wide text-muted-foreground"><th className="px-4 py-2">Debit note</th><th className="px-4 py-2">Against bill</th><th className="px-4 py-2">Reason</th><th className="px-4 py-2 text-right">Amount</th><th className="px-4 py-2">Date</th><th className="px-4 py-2">Status</th><th className="px-4 py-2" /></tr></thead>
             <tbody>
-              {shown.map((n) => {
-                const bill = bills.find((b) => b.id === n.billId);
+              {own.map((n) => (
+                <tr key={n.id} className="border-b border-border last:border-0">
+                  <td className="px-4 py-3 font-medium">{n.number}</td>
+                  <td className="px-4 py-3">{n.bill.number} · {n.bill.vendor}</td>
+                  <td className="px-4 py-3 text-muted-foreground">{n.reason}{n.rejectedReason ? <span className="block text-xs">Rejected: {n.rejectedReason}</span> : null}</td>
+                  <td className="px-4 py-3 text-right tabular-nums">{money(n.amount)}</td>
+                  <td className="px-4 py-3 text-muted-foreground">{n.date}</td>
+                  <td className="px-4 py-3">{statusBadge(n.status)}{n.decidedBy ? <span className="block text-xs text-muted-foreground">by {n.decidedBy}</span> : null}</td>
+                  <td className="px-4 py-3">{n.status !== "pending" ? null : n.raisedBy === me ? <span className="text-xs text-muted-foreground" title="The person who raised a debit note cannot approve it.">Raised by you</span> : canEdit && <div className="flex gap-2"><SavingButton size="sm" variant="secondary" onClick={() => approve(n)}>Approve</SavingButton><Button size="sm" variant="ghost" onClick={() => setRejecting(n)}>Reject</Button></div>}</td>
+                </tr>
+              ))}
+              {[...earlier, ...examples].map((n) => {
+                const on = bills.find((b) => b.id === n.billId);
                 return <tr key={n.id} className="border-b border-border last:border-0">
-                  <td className="px-4 py-3 font-medium">{n.number}{isExampleRecord(n) && <Badge variant="neutral" className="ml-2">Example</Badge>}</td>
-                  <td className="px-4 py-3">{bill ? `${bill.number} · ${bill.vendor}` : "—"}</td>
+                  <td className="px-4 py-3 font-medium">{n.number}<Badge variant="neutral" className="ml-2" title={isExampleRecord(n) ? undefined : "Kept from before debit notes reached the books. Raise it again to take it off what is owed."}>{isExampleRecord(n) ? "Example" : "Record only"}</Badge></td>
+                  <td className="px-4 py-3">{on ? `${on.number} · ${on.vendor}` : "—"}</td>
                   <td className="px-4 py-3 text-muted-foreground">{n.reason}</td>
                   <td className="px-4 py-3 text-right tabular-nums">{money(n.amount)}</td>
                   <td className="px-4 py-3 text-muted-foreground">{n.date}</td>
-                  <td className="px-4 py-3"><Badge variant={n.status === "approved" ? "success" : n.status === "rejected" ? "danger" : "warning"}>{n.status}</Badge>{n.approvedBy ? <span className="block text-xs text-muted-foreground">by {n.approvedBy}</span> : null}</td>
-                  <td className="px-4 py-3">{isExampleRecord(n) ? null : n.status === "pending" && n.raisedBy !== me ? canEdit && <Button size="sm" variant="secondary" onClick={() => approve(n.id)}>Approve</Button> : n.status === "pending" ? <span className="text-xs text-muted-foreground">Raised by you</span> : null}</td>
+                  <td className="px-4 py-3">{statusBadge(n.status)}{n.approvedBy ? <span className="block text-xs text-muted-foreground">by {n.approvedBy}</span> : null}</td>
+                  <td className="px-4 py-3" />
                 </tr>;
               })}
             </tbody>
           </table>
         </CardContent>
       </Card>
+      {earlier.length > 0 ? <p className="text-xs text-muted-foreground">&ldquo;Record only&rdquo; notes were made before debit notes reached the books, so they change no figure. Raise one again to take it off what is owed.</p> : null}
+      <Dialog open={rejecting !== null} onOpenChange={(open) => { if (!open) { setRejecting(null); setWhy(""); } }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Reject {rejecting?.number}</DialogTitle><DialogDescription>The bill stays owed as it is. Say why, for the person who raised it.</DialogDescription></DialogHeader>
+          <div className="flex flex-col gap-1.5"><Label htmlFor="dn-why">Reason</Label><Input id="dn-why" value={why} onChange={(e) => setWhy(e.target.value)} /></div>
+          <DialogFooter><Button variant="outline" onClick={() => setRejecting(null)}>Cancel</Button><SavingButton disabled={why.trim().length < 3} onClick={reject}>Reject note</SavingButton></DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
@@ -1487,7 +1518,7 @@ function TrialBalanceView() {
 
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <Kpi label="Total debit" value={money(totalDebit)} detail={`${entries.filter((e) => e.debit > 0).length} accounts`} />
         <Kpi label="Total credit" value={money(totalCredit)} detail={`${entries.filter((e) => e.credit > 0).length} accounts`} />
         <Kpi label="Difference" value={money(Math.abs(difference))} detail={difference === 0 ? "Books balanced" : "Needs reconciliation"} tone={difference !== 0 ? "warning" : undefined} />
@@ -1559,7 +1590,7 @@ function JournalEntriesView({ me }: { me: string }) {
 
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <Kpi label="Journal entries" value={String(entries.length)} detail={`${entries.filter((e) => !e.reversed).length} active`} />
         <Kpi label="Total debits posted" value={money(entries.filter((e) => !e.reversed).reduce((s, e) => s + e.lines.reduce((ls, l) => ls + l.debit, 0), 0))} detail="Active entries" />
         <Kpi label="Reversed" value={String(entries.filter((e) => e.reversed).length)} detail="Cancelled entries" />
@@ -1668,7 +1699,7 @@ function FinancialRatiosView() {
       {ratios.map((group) => (
         <Card key={group.group}>
           <CardHeader><CardTitle className="text-base">{group.group}</CardTitle></CardHeader>
-          <CardContent className="grid gap-4 sm:grid-cols-3">
+          <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {group.items.map((r) => (
               <div key={r.label} className="border border-border p-4">
                 <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{r.label}</p>
@@ -1715,6 +1746,7 @@ function PartyLedgerView() {
         lines.push({ date: bill.date, type: "Bill", ref: `${bill.number} (${bill.vendorBillNo})`, debit: 0, credit: bill.amount });
         if (bill.tds) lines.push({ date: bill.date, type: `TDS (${bill.tdsSection ?? ""})`, ref: bill.number, debit: bill.tds, credit: 0 });
         for (const p of bill.payments) lines.push({ date: p.date, type: `Payment (${p.method})`, ref: p.reference, debit: p.amount, credit: 0 });
+        for (const note of bill.debitNotes ?? []) if (note.status === "approved") lines.push({ date: note.date, type: "Debit note", ref: `${note.number} (${bill.number})`, debit: note.amount, credit: 0 });
       }
     }
     lines.sort((a, b) => a.date.localeCompare(b.date));
@@ -1731,7 +1763,7 @@ function PartyLedgerView() {
       <Card>
         <CardHeader><CardTitle className="text-base">Party ledger</CardTitle></CardHeader>
         <CardContent className="grid gap-3 text-sm">
-          <p className="text-xs text-muted-foreground">Shows every transaction with one customer or vendor in date order, with a running balance. For customers: invoices are debit (they owe more), payments and credit notes are credit (they owe less). For vendors: bills are credit (you owe more), payments are debit (you owe less).</p>
+          <p className="text-xs text-muted-foreground">Shows every transaction with one customer or vendor in date order, with a running balance. For customers: invoices are debit (they owe more), payments and credit notes are credit (they owe less). For vendors: bills are credit (you owe more), payments and approved debit notes are debit (you owe less).</p>
           <div className="flex flex-wrap items-end gap-3">
             <div className="flex flex-col gap-1.5"><Label htmlFor="pl-type">Party type</Label><select id="pl-type" className={selectClass} value={partyType} onChange={(e) => { setPartyType(e.target.value as "customer" | "vendor"); setParty(""); }}><option value="customer">Customer</option><option value="vendor">Vendor</option></select></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="pl-party">{partyType === "customer" ? "Customer" : "Vendor"}</Label><select id="pl-party" className={selectClass} value={party} onChange={(e) => setParty(e.target.value)}><option value="">Choose…</option>{parties.map((p) => <option key={p}>{p}</option>)}</select></div>
@@ -1740,8 +1772,8 @@ function PartyLedgerView() {
       </Card>
       {party && (
         <>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Kpi label="Total debit" value={money(totalDebit)} detail={partyType === "customer" ? "Invoiced" : "Paid to vendor"} />
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <Kpi label="Total debit" value={money(totalDebit)} detail={partyType === "customer" ? "Invoiced" : "Paid, TDS and debit notes"} />
             <Kpi label="Total credit" value={money(totalCredit)} detail={partyType === "customer" ? "Received + credited" : "Bills owed"} />
             <Kpi label="Closing balance" value={closing >= 0 ? money(closing) : `-${money(Math.abs(closing))}`} detail={partyType === "customer" ? (closing > 0 ? "They owe you" : closing < 0 ? "You owe them (overpaid)" : "Settled") : (closing < 0 ? "You owe them" : closing > 0 ? "They owe you (overpaid)" : "Settled")} tone={Math.abs(closing) > 0 ? "warning" : undefined} />
           </div>
@@ -1819,7 +1851,7 @@ function RecurringInvoicesView({ me }: { me: string }) {
 
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <Kpi label="Active schedules" value={String(activeCount)} detail={`${schedules.length} total`} />
         <Kpi label="Monthly recurring value" value={money(Math.round(monthlyValue))} detail="Normalised to monthly" />
         <Kpi label="Invoices generated" value={String(schedules.reduce((s, r) => s + r.invoicesRaised, 0))} detail="From all schedules" />
@@ -1915,7 +1947,7 @@ function PaymentRemindersView({ me }: { me: string }) {
 
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <Kpi label="Overdue invoices" value={String(overdueCount)} detail={money(overdueTotal)} tone={overdueCount > 0 ? "warning" : undefined} />
         <Kpi label="Due within 7 days" value={String(dueSoon.length)} detail={money(dueSoonTotal)} />
         <Kpi label="Follow-ups recorded" value={String(reminders.length)} detail="Total reminders sent" />
@@ -2165,7 +2197,7 @@ function VendorMasterView({ me }: { me: string }) {
   const [address, setAddress] = React.useState("");
   const [msme, setMsme] = React.useState(false);
   const msmeCount = vendors.filter((v) => v.msme).length;
-  const totalOwed = bills.reduce((s, b) => s + Math.max(0, b.amount - (b.tds ?? 0) - b.payments.reduce((ps, p) => ps + p.amount, 0)), 0);
+  const totalOwed = bills.reduce((s, b) => s + billDue(b), 0);
 
   function openEdit(v: VendorMaster) { setName(v.name); setState(v.state); setTerms(String(v.paymentTermsDays)); setCategory(v.category); setContact(v.contactName); setEmail(v.contactEmail); setPhone(v.contactPhone); setAddress(v.address); setMsme(!!v.msme); setEditing(v); }
   function openAdd() { setName(""); setState("Rajasthan"); setTerms("30"); setCategory(""); setContact(""); setEmail(""); setPhone(""); setAddress(""); setMsme(false); setAdding(true); }
@@ -2798,6 +2830,7 @@ function DayBookView() {
   for (const bill of bills) entries.push({ date: bill.date, type: "Bill", number: bill.number, party: bill.vendor, debit: 0, credit: bill.amount });
   for (const exp of expenses) entries.push({ date: exp.date, type: "Expense", number: exp.id.slice(0, 8), party: exp.payee, debit: 0, credit: exp.amount });
   for (const cn of creditNotes.filter((n) => n.status === "approved")) entries.push({ date: cn.date, type: "Credit Note", number: cn.number, party: invoices.find((i) => i.id === cn.invoiceId)?.customerCompany ?? "—", debit: 0, credit: cn.amount });
+  for (const bill of bills) for (const note of bill.debitNotes ?? []) if (note.status === "approved") entries.push({ date: note.date, type: "Debit Note", number: note.number, party: bill.vendor, debit: note.amount, credit: 0 });
   for (const pv of pvs) entries.push({ date: pv.date, type: "Payment", number: pv.number, party: pv.paidTo, debit: 0, credit: pv.amount });
   for (const rv of rvs) entries.push({ date: rv.date, type: "Receipt", number: rv.number, party: rv.receivedFrom, debit: rv.amount, credit: 0 });
   for (const ce of contraEntries) entries.push({ date: ce.date, type: "Contra", number: ce.number, party: `${ce.from} → ${ce.to}`, debit: ce.from === "cash" ? ce.amount : 0, credit: ce.from === "bank" ? ce.amount : 0 });
@@ -2840,7 +2873,7 @@ function DayBookView() {
           </tbody></table>
         </CardContent>
       </Card>
-      <Card><CardContent className="p-4 text-sm text-muted-foreground">The day book is a chronological journal of every financial transaction — invoices, bills, expenses, credit notes, payments, receipts and contra entries. It is the primary record from which all other books are derived.</CardContent></Card>
+      <Card><CardContent className="p-4 text-sm text-muted-foreground">The day book is a chronological journal of every financial transaction — invoices, bills, expenses, credit and debit notes, payments, receipts and contra entries. It is the primary record from which all other books are derived.</CardContent></Card>
     </>
   );
 }
@@ -3030,9 +3063,9 @@ function MultiCurrencyView({ me }: { me: string }) {
 }
 
 function PurchaseOrdersView() {
-  const purchaseOrders = useOperationsStore((s) => s.purchaseOrders);
+  const purchaseOrders = useGoodsStore((s) => s.orders);
   const bills = useFinanceStore((s) => s.bills);
-  const totalPOValue = purchaseOrders.reduce((s, po) => s + po.lines.reduce((ls, l) => ls + l.qty * l.rate, 0), 0);
+  const totalPOValue = purchaseOrders.reduce((s, po) => s + orderedValue(po), 0);
   const billedPOs = new Set(bills.filter((b) => b.poId).map((b) => b.poId));
   const unbilled = purchaseOrders.filter((po) => !billedPOs.has(po.id));
 
@@ -3055,9 +3088,8 @@ function PurchaseOrdersView() {
             <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">Bill Status</th>
             <th className="px-4 py-3 text-left text-xs font-medium text-muted-foreground">3-Way Match</th>
           </tr></thead><tbody className="divide-y divide-border">{purchaseOrders.map((po) => {
-            const value = po.lines.reduce((s, l) => s + l.qty * l.rate, 0);
+            const value = orderedValue(po);
             const bill = bills.find((b) => b.poId === po.id);
-            const matchResult = bill ? threeWayMatch(bill.amount - (bill.gst ?? 0), po, workflowRules().matchTolerancePercent) : null;
             return (
               <tr key={po.id}>
                 <td className="px-4 py-3 font-mono text-xs">{po.number}</td>
@@ -3066,7 +3098,7 @@ function PurchaseOrdersView() {
                 <td className="px-4 py-3 text-xs">{po.lines.length} line{po.lines.length !== 1 ? "s" : ""}</td>
                 <td className="px-4 py-3 text-right tabular-nums font-medium">{money(value)}</td>
                 <td className="px-4 py-3"><Badge variant={bill ? "success" : "warning"}>{bill ? `${bill.number}` : "No bill"}</Badge></td>
-                <td className="px-4 py-3">{matchResult ? <Badge variant={matchResult.matched ? "success" : "warning"}>{matchResult.matched ? "Matched" : matchResult.status}</Badge> : <span className="text-xs text-muted-foreground">—</span>}</td>
+                <td className="px-4 py-3">{bill ? <Badge variant={bill.match === "matched" ? "success" : "warning"}>{bill.match === "matched" ? "Matched" : bill.match}</Badge> : <span className="text-xs text-muted-foreground">—</span>}</td>
               </tr>
             );
           })}</tbody></table>
@@ -3178,21 +3210,21 @@ function OverviewView() {
         <Card><CardContent className="p-6 text-sm text-muted-foreground">No invoices yet. Create the first one from Invoices. Finance figures start at zero for a new company.</CardContent></Card>
       ) : null}
       <DealsToInvoiceCard />
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Kpi label="Revenue (ex-GST)" value={money(pnl.netSales)} detail={`${live.length} invoices`} href={to("income")} />
         <Kpi label="Profit" value={money(pnl.profit)} detail={pnl.margin !== null ? `${pnl.margin}% margin` : undefined} tone={pnl.profit < 0 ? "warning" : undefined} href={to("profit-loss")} />
         <Kpi label="Cash position" value={money(closing)} detail="Closing balance" href={to("cash-flow")} />
         <Kpi label="Overdue" value={money(overdue)} detail={overdue > 0 ? "Receivables past due" : "Nothing late"} tone={overdue > 0 ? "warning" : undefined} href={to("receivables")} />
       </div>
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Kpi label="Invoiced (incl. GST)" value={money(invoiced)} detail={`Collected ${money(collected)}`} href={to("invoices")} />
         <Kpi label="Outstanding" value={money(outstanding)} detail="Who owes what" href={to("receivables")} />
-        <Kpi label="Payables" value={money(owedToVendors)} detail={`${bills.filter((b) => b.payments.reduce((s, p) => s + p.amount, 0) < b.amount - (b.tds ?? 0)).length} bills unpaid`} href={to("payables")} />
+        <Kpi label="Payables" value={money(owedToVendors)} detail={`${bills.filter((b) => billDue(b) > 0).length} bills unpaid`} href={to("payables")} />
         <Kpi label="Collection rate" value={`${collectionRate}%`} detail={`${money(collected)} of ${money(invoiced)} billed`} tone={collectionRate < 70 ? "warning" : undefined} />
       </div>
       <Card>
         <CardHeader><CardTitle className="text-base">Receivables aging</CardTitle></CardHeader>
-        <CardContent className="grid gap-3 sm:grid-cols-5">
+        <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
           {buckets.map((bucket, index) => {
             const body = <>
               <p className="text-xs text-muted-foreground">{bucket.label}{bucket.count ? ` · ${bucket.count}` : ""}</p>
@@ -3385,7 +3417,7 @@ function dealInvoiceLines(deal: DealToInvoice): DraftLine[] {
 /** The HSN and SAC codes this company already uses, with the item each was for: its stock items
  * first, then its invoices. Offered, never filled in for an item not seen before. */
 function useKnownHsn() {
-  const items = useOperationsStore((state) => state.items);
+  const items = useGoodsStore((state) => state.items);
   const invoices = useFinanceStore((state) => state.invoices);
   return React.useMemo(() => {
     const known = new Map<string, { item: string; hsn: string }>();

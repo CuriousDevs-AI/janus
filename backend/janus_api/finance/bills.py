@@ -3,9 +3,11 @@
 A bill raised for a purchase order is checked against the goods received on that order (the
 three-way match). It can be paid only when it matches, so the screen cannot pay a bill the goods
 do not support. A payment locks its bill, checks what is still owed, and writes its audit row in
-the same transaction. Every endpoint needs billing:manage.
+the same transaction. A debit note, once someone else approves it, comes off what is owed. Every
+endpoint needs billing:manage.
 """
 
+from collections.abc import Iterable, Sequence
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal
@@ -20,9 +22,11 @@ from janus_api.auth.service import Actor
 from janus_api.core.deps import Db, request_ip, require
 from janus_api.core.errors import ApiError
 from janus_api.core.numbering import one_at_a_time
-from janus_api.finance.models import FinanceBill, FinanceBillPayment
+from janus_api.finance.models import FinanceBill, FinanceBillPayment, FinanceDebitNote
 from janus_api.finance.numbers import next_in_series
 from janus_api.operations import service as operations
+from janus_api.operations.overview import stock_value
+from janus_api.org.overview import company_today
 from janus_api.rules.service import ensure_open, rules_for
 
 router = APIRouter(prefix="/v1/finance", tags=["Finance"])
@@ -75,6 +79,29 @@ class BillPaymentOut(BaseModel):
     recorded_by: str
 
 
+class DebitNoteIn(BaseModel):
+    amount_paise: int = Field(gt=0, le=MAX_PAISE)
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class DebitNoteReject(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class DebitNoteOut(BaseModel):
+    id: str
+    number: str
+    amount_paise: int
+    # Its share of the bill before GST: what it takes off costs. The rest comes off input tax.
+    before_gst_paise: int
+    reason: str
+    status: str
+    noted_on: date
+    created_by: str
+    decided_by: str | None
+    rejected_reason: str | None
+
+
 class BillOut(BaseModel):
     id: str
     number: str
@@ -92,9 +119,12 @@ class BillOut(BaseModel):
     po_key: str | None
     match: str
     paid_paise: int
+    # Taken off by approved debit notes.
+    debited_paise: int = 0
     due_paise: int
     created_by: str
     payments: list[BillPaymentOut]
+    debit_notes: list[DebitNoteOut] = []
 
 
 def _round(value: Decimal) -> int:
@@ -113,25 +143,37 @@ def _match(bill_paise: int, received_paise: int, tolerance_percent: Decimal) -> 
     return "goods above bill"
 
 
-async def _bill_out(db: Db, row: FinanceBill) -> BillOut:
-    payments = (
-        await db.scalars(
-            select(FinanceBillPayment)
-            .where(FinanceBillPayment.bill_id == row.id)
-            .order_by(FinanceBillPayment.id)
-        )
-    ).all()
+def _before_gst(row: FinanceBill, paise: int) -> int:
+    """A debit note's amount before GST: its share of its bill's, as the vendor's credit note."""
+    return _round(Decimal(paise) * (row.amount_paise - row.gst_paise) / row.amount_paise)
+
+
+def _debited(notes: Iterable[FinanceDebitNote], *statuses: str) -> int:
+    return sum(note.amount_paise for note in notes if note.status in statuses)
+
+
+def _match_of(
+    row: FinanceBill,
+    notes: Iterable[FinanceDebitNote],
+    order: operations.ReceivedOrder | None,
+    tolerance_percent: Decimal,
+) -> str:
+    """The bill before GST, less its approved debit notes, against its order's goods. A note for
+    goods that never came brings a held bill down to what did, and frees it to be paid."""
+    if row.po_key is None or order is None:
+        return "no order"
+    billed = row.amount_paise - row.gst_paise - _before_gst(row, _debited(notes, "approved"))
+    return _match(billed, order.received_paise, tolerance_percent)
+
+
+def _out(
+    row: FinanceBill,
+    payments: Sequence[FinanceBillPayment],
+    notes: Sequence[FinanceDebitNote],
+    match: str,
+) -> BillOut:
     paid = sum(payment.amount_paise for payment in payments)
-    match = "no order"
-    if row.po_key is not None:
-        order = await operations.received_order(db, row.tenant_id, row.po_key)
-        rules = await rules_for(db, row.tenant_id)
-        net = row.amount_paise - row.gst_paise
-        match = (
-            _match(net, order.received_paise, rules.match_tolerance_percent)
-            if order
-            else "no order"
-        )
+    debited = _debited(notes, "approved")
     return BillOut(
         id=str(row.id),
         number=row.number,
@@ -148,8 +190,10 @@ async def _bill_out(db: Db, row: FinanceBill) -> BillOut:
         po_key=row.po_key,
         match=match,
         paid_paise=paid,
-        # The supplier is paid the bill less the TDS, which goes to the government.
-        due_paise=max(0, row.amount_paise - row.tds_paise - paid),
+        debited_paise=debited,
+        # The supplier is paid the bill less the TDS, which goes to the government, and less what
+        # approved debit notes took off.
+        due_paise=max(0, row.amount_paise - row.tds_paise - debited - paid),
         created_by=row.created_by_name,
         payments=[
             BillPaymentOut(
@@ -162,7 +206,53 @@ async def _bill_out(db: Db, row: FinanceBill) -> BillOut:
             )
             for payment in payments
         ],
+        debit_notes=[
+            DebitNoteOut(
+                id=str(note.id),
+                number=note.number,
+                amount_paise=note.amount_paise,
+                before_gst_paise=_before_gst(row, note.amount_paise),
+                reason=note.reason,
+                status=note.status,
+                noted_on=note.noted_on,
+                created_by=note.created_by_name,
+                decided_by=note.decided_by_name,
+                rejected_reason=note.rejected_reason,
+            )
+            for note in notes
+        ],
     )
+
+
+async def _notes_of(db: AsyncSession, bill_ids: list[int]) -> dict[int, list[FinanceDebitNote]]:
+    found: dict[int, list[FinanceDebitNote]] = {}
+    for note in await db.scalars(
+        select(FinanceDebitNote)
+        .where(FinanceDebitNote.bill_id.in_(bill_ids))
+        .order_by(FinanceDebitNote.id)
+    ):
+        found.setdefault(note.bill_id, []).append(note)
+    return found
+
+
+async def _bill_out(db: Db, row: FinanceBill) -> BillOut:
+    payments = (
+        await db.scalars(
+            select(FinanceBillPayment)
+            .where(FinanceBillPayment.bill_id == row.id)
+            .order_by(FinanceBillPayment.id)
+        )
+    ).all()
+    notes = (await _notes_of(db, [row.id])).get(row.id, [])
+    return _out(row, payments, notes, await _current_match(db, row, notes))
+
+
+async def _current_match(db: Db, row: FinanceBill, notes: Sequence[FinanceDebitNote]) -> str:
+    if row.po_key is None:
+        return "no order"
+    order = await operations.received_order(db, row.tenant_id, row.po_key)
+    rules = await rules_for(db, row.tenant_id)
+    return _match_of(row, notes, order, rules.match_tolerance_percent)
 
 
 async def _bill(db: Db, tenant_id: int, bill_id: int, *, lock: bool = False) -> FinanceBill:
@@ -173,6 +263,16 @@ async def _bill(db: Db, tenant_id: int, bill_id: int, *, lock: bool = False) -> 
     if row is None:
         raise ApiError("not_found", "Bill not found.", 404)
     return row
+
+
+async def _due(db: Db, row: FinanceBill, debited: int) -> int:
+    """What is still owed on a bill, in paise, after `debited` is taken off it."""
+    paid = await db.scalar(
+        select(func.coalesce(func.sum(FinanceBillPayment.amount_paise), 0)).where(
+            FinanceBillPayment.bill_id == row.id
+        )
+    )
+    return row.amount_paise - row.tds_paise - debited - int(paid or 0)
 
 
 @router.get("/bills", response_model=list[BillOut])
@@ -221,51 +321,16 @@ async def bill_page(db: AsyncSession, tenant_id: int, limit: int, after_id: int)
             if order is not None:
                 orders[key] = order
     rules = await rules_for(db, tenant_id) if po_keys else None
+    notes_by_bill = await _notes_of(db, ids)
     result: list[BillOut] = []
     for row in rows:
-        bill_payments = payments_by_bill.get(row.id, [])
-        paid = sum(p.amount_paise for p in bill_payments)
-        match = "no order"
-        if row.po_key is not None:
-            order = orders.get(row.po_key)
-            net = row.amount_paise - row.gst_paise
-            match = (
-                _match(net, order.received_paise, rules.match_tolerance_percent)
-                if order and rules
-                else "no order"
-            )
-        result.append(
-            BillOut(
-                id=str(row.id),
-                number=row.number,
-                vendor=row.vendor,
-                vendor_bill_no=row.vendor_bill_no,
-                bill_date=row.bill_date,
-                due_date=row.due_date,
-                amount_paise=row.amount_paise,
-                gst_paise=row.gst_paise,
-                itc_blocked=row.itc_blocked,
-                tds_paise=row.tds_paise,
-                tds_section=row.tds_section,
-                opening=row.opening,
-                po_key=row.po_key,
-                match=match,
-                paid_paise=paid,
-                due_paise=max(0, row.amount_paise - row.tds_paise - paid),
-                created_by=row.created_by_name,
-                payments=[
-                    BillPaymentOut(
-                        id=str(p.id),
-                        amount_paise=p.amount_paise,
-                        method=p.method,
-                        reference=p.reference,
-                        paid_on=p.paid_on,
-                        recorded_by=p.recorded_by_name,
-                    )
-                    for p in bill_payments
-                ],
-            )
+        notes = notes_by_bill.get(row.id, [])
+        match = (
+            _match_of(row, notes, orders.get(row.po_key), rules.match_tolerance_percent)
+            if row.po_key is not None and rules
+            else "no order"
         )
+        result.append(_out(row, payments_by_bill.get(row.id, []), notes, match))
     return result
 
 
@@ -390,15 +455,9 @@ async def pay_bill(
             )
         response.status_code = 200
         return await _bill_out(db, row)
+    notes = (await _notes_of(db, [row.id])).get(row.id, [])
     if row.po_key is not None:
-        order = await operations.received_order(db, tenant_id, row.po_key)
-        rules = await rules_for(db, tenant_id)
-        net = row.amount_paise - row.gst_paise
-        match = (
-            _match(net, order.received_paise, rules.match_tolerance_percent)
-            if order
-            else "no order"
-        )
+        match = await _current_match(db, row, notes)
         if match != "matched":
             raise ApiError(
                 "payment_held",
@@ -406,12 +465,7 @@ async def pay_bill(
                 422,
             )
     await ensure_open(db, tenant_id, data.paid_on)
-    paid = await db.scalar(
-        select(func.coalesce(func.sum(FinanceBillPayment.amount_paise), 0)).where(
-            FinanceBillPayment.bill_id == row.id
-        )
-    )
-    due = row.amount_paise - row.tds_paise - int(paid or 0)
+    due = await _due(db, row, _debited(notes, "approved"))
     if data.amount_paise > due:
         raise ApiError(
             "over_payment", f"Payment is more than the {due} paise still owed on {row.number}.", 422
@@ -438,3 +492,198 @@ async def pay_bill(
         details={"bill": row.number, "amount_paise": data.amount_paise, "method": data.method},
     )
     return await _bill_out(db, row)
+
+
+def _rupees(paise: int) -> str:
+    return f"₹{paise / 100:,.2f}"
+
+
+@router.post("/bills/{bill_id}/debit-notes", response_model=BillOut, status_code=201)
+async def raise_debit_note(
+    bill_id: int,
+    data: DebitNoteIn,
+    actor: Billing,
+    db: Db,
+    request: Request,
+    response: Response,
+    idempotency_key: Annotated[str, Header(min_length=1, max_length=80)],
+) -> BillOut:
+    """Raises a debit note, dated today, for up to what is still owed on the bill and not already
+    asked for by another waiting note."""
+    tenant_id = actor.session.tenant_id
+    row = await _bill(db, tenant_id, bill_id, lock=True)
+    existing = await db.scalar(
+        select(FinanceDebitNote).where(
+            FinanceDebitNote.tenant_id == tenant_id,
+            FinanceDebitNote.idempotency_key == idempotency_key,
+        )
+    )
+    if existing is not None:
+        if existing.bill_id != row.id or existing.amount_paise != data.amount_paise:
+            raise ApiError(
+                "idempotency_conflict",
+                "This Idempotency-Key was used for a different request.",
+                409,
+            )
+        response.status_code = 200
+        return await _bill_out(db, row)
+    today = await company_today(db, tenant_id)
+    await ensure_open(db, tenant_id, today)
+    notes = (await _notes_of(db, [row.id])).get(row.id, [])
+    left = await _due(db, row, _debited(notes, "approved", "pending"))
+    if data.amount_paise > left:
+        raise ApiError(
+            "over_debit",
+            f"Only {_rupees(max(0, left))} is left to take off {row.number}. Money a vendor pays"
+            " back on a paid bill is a bank movement in Cash Flow.",
+            422,
+        )
+    await one_at_a_time(db, tenant_id, "debit-note")
+    number = await next_in_series(db, tenant_id, FinanceDebitNote, "DBN", 101)
+    note = FinanceDebitNote(
+        tenant_id=tenant_id,
+        bill_id=row.id,
+        number=f"DBN-{today.year}-{number:04d}",
+        amount_paise=data.amount_paise,
+        reason=data.reason.strip(),
+        status="pending",
+        noted_on=today,
+        created_by=actor.user.id,
+        created_by_name=actor.user.name,
+        idempotency_key=idempotency_key,
+    )
+    db.add(note)
+    await db.flush()
+    audit.record(
+        db,
+        "finance.debit_note_raised",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        ip=request_ip(request),
+        details={"note": note.number, "bill": row.number, "amount_paise": note.amount_paise},
+    )
+    return await _bill_out(db, row)
+
+
+async def _decide(
+    db: Db, actor: Actor, note_id: int, verb: str
+) -> tuple[FinanceBill, FinanceDebitNote]:
+    """A waiting note and its bill, both locked (the bill first, as a payment does), for someone
+    other than the person who raised it."""
+    tenant_id = actor.session.tenant_id
+    own = (FinanceDebitNote.tenant_id == tenant_id, FinanceDebitNote.id == note_id)
+    bill_id = await db.scalar(select(FinanceDebitNote.bill_id).where(*own))
+    if bill_id is None:
+        raise ApiError("not_found", "Debit note not found.", 404)
+    row = await _bill(db, tenant_id, bill_id, lock=True)
+    note = (await db.scalars(select(FinanceDebitNote).where(*own).with_for_update())).one()
+    if note.status != "pending":
+        raise ApiError("not_pending", f"{note.number} is already {note.status}.", 409)
+    if note.created_by == actor.user.id:
+        raise ApiError("self_approval", f"Someone else must {verb} a debit note you raised.", 403)
+    return row, note
+
+
+@router.post("/debit-notes/{note_id}/approve", response_model=BillOut)
+async def approve_debit_note(note_id: int, actor: Billing, db: Db, request: Request) -> BillOut:
+    tenant_id = actor.session.tenant_id
+    row, note = await _decide(db, actor, note_id, "approve")
+    # It changes the figures of the month it is dated in.
+    await ensure_open(db, tenant_id, note.noted_on)
+    notes = (await _notes_of(db, [row.id])).get(row.id, [])
+    left = await _due(db, row, _debited(notes, "approved"))
+    if note.amount_paise > left:
+        raise ApiError(
+            "over_debit",
+            f"Only {_rupees(max(0, left))} is still owed on {row.number}, less than this note."
+            " Reject it and raise one for what is owed.",
+            422,
+        )
+    note.status = "approved"
+    note.decided_by_name = actor.user.name
+    await db.flush()
+    audit.record(
+        db,
+        "finance.debit_note_approved",
+        user_id=actor.user.id,
+        tenant_id=tenant_id,
+        ip=request_ip(request),
+        details={"note": note.number, "bill": row.number, "amount_paise": note.amount_paise},
+    )
+    return await _bill_out(db, row)
+
+
+@router.post("/debit-notes/{note_id}/reject", response_model=BillOut)
+async def reject_debit_note(
+    note_id: int, data: DebitNoteReject, actor: Billing, db: Db, request: Request
+) -> BillOut:
+    row, note = await _decide(db, actor, note_id, "reject")
+    note.status = "rejected"
+    note.decided_by_name = actor.user.name
+    note.rejected_reason = data.reason.strip()
+    await db.flush()
+    audit.record(
+        db,
+        "finance.debit_note_rejected",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=request_ip(request),
+        details={"note": note.number, "bill": row.number},
+    )
+    return await _bill_out(db, row)
+
+
+class OrderLineOut(BaseModel):
+    qty: float
+    received: float
+    rate_paise: int
+
+
+class OrderOut(BaseModel):
+    id: str
+    number: str
+    vendor: str
+    booked_on: date
+    lines: list[OrderLineOut]
+
+
+class ItemCodeOut(BaseModel):
+    name: str
+    hsn: str
+
+
+class GoodsOut(BaseModel):
+    """What the books need from Operations: the orders a bill can be for, the items' HSN codes an
+    invoice is offered, and the stock's value."""
+
+    orders: list[OrderOut]
+    items: list[ItemCodeOut]
+    stock_value_paise: int
+
+
+@router.get("/goods", response_model=GoodsOut)
+async def goods(actor: Billing, db: Db) -> GoodsOut:
+    """For people with Finance, who need no right to change stock to read this."""
+    tenant_id = actor.session.tenant_id
+    return GoodsOut(
+        orders=[
+            OrderOut(
+                id=order.key,
+                number=order.number,
+                vendor=order.vendor,
+                booked_on=order.booked_on,
+                lines=[
+                    OrderLineOut(
+                        qty=float(line.qty), received=float(line.received), rate_paise=line.rate
+                    )
+                    for line in order.lines
+                ],
+            )
+            for order in await operations.orders(db, tenant_id)
+        ],
+        items=[
+            ItemCodeOut(name=name, hsn=hsn)
+            for name, hsn in await operations.item_codes(db, tenant_id)
+        ],
+        stock_value_paise=_round(await stock_value(db, tenant_id)),
+    )

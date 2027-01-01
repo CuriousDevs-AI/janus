@@ -3,13 +3,13 @@
 from sqlalchemy import BigInteger, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from janus_api.finance.models import FinanceBill, FinanceInvoice
+from janus_api.finance.models import FinanceBill, FinanceDebitNote, FinanceInvoice
 
 
 async def next_in_series(
     db: AsyncSession,
     tenant_id: int,
-    model: type[FinanceBill] | type[FinanceInvoice],
+    model: type[FinanceBill] | type[FinanceDebitNote] | type[FinanceInvoice],
     series: str,
     first: int,
 ) -> int:

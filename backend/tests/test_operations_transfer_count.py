@@ -121,6 +121,30 @@ async def test_a_transfer_leaves_the_sender_and_arrives_when_received(
     assert actions == ["operations.transfer_sent", "operations.transfer_received"]
 
 
+async def test_stock_on_the_road_and_in_batches_is_in_one_stock_value(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await _setup(client, mailbox)
+
+    async def values() -> tuple[int, str]:
+        goods = (await client.get("/v1/finance/goods", headers=owner.headers)).json()
+        summary = (await client.get("/v1/portfolio/summary", headers=owner.headers)).json()
+        return goods["stock_value_paise"], summary["companies"][0]["stock"]["stockValue"]
+
+    whole = 100 * BOX["rate_paise"] + 30 * FLOUR["rate_paise"]
+    assert await values() == (whole, f"{whole / 100:.2f}")
+    sent = await client.post(
+        "/v1/operations/transfers", headers={**owner.headers, **_key("road")}, json=TRANSFER
+    )
+    assert sent.status_code == 201, sent.text
+    assert await values() == (whole, f"{whole / 100:.2f}")
+    got = await client.post(
+        f"/v1/operations/transfers/{sent.json()['id']}/receive", headers=owner.headers
+    )
+    assert got.status_code == 200, got.text
+    assert await values() == (whole, f"{whole / 100:.2f}")
+
+
 async def test_a_transfer_is_checked_before_stock_moves(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:

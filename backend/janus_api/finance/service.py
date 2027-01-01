@@ -22,6 +22,7 @@ from janus_api.finance.models import (
     FinanceBudgetLine,
     FinanceBudgetMovement,
     FinanceCreditNote,
+    FinanceDebitNote,
     FinanceHistoryCustomer,
     FinanceHistoryMonth,
     FinanceInvoice,
@@ -439,13 +440,24 @@ async def _invoice_settled(db: AsyncSession, invoice_id: int) -> tuple[int, int]
     return int(paid or 0) + int(credited or 0), int(notes or 0)
 
 
-async def _bill_settled(db: AsyncSession, bill_id: int) -> int:
+async def _bill_settled(db: AsyncSession, bill_id: int) -> tuple[int, int]:
+    """Paise paid or debited on a bill, and how many debit notes (any status) it has."""
     paid = await db.scalar(
         select(func.coalesce(func.sum(FinanceBillPayment.amount_paise), 0)).where(
             FinanceBillPayment.bill_id == bill_id
         )
     )
-    return int(paid or 0)
+    notes, debited = (
+        await db.execute(
+            select(
+                func.count(FinanceDebitNote.id),
+                func.sum(FinanceDebitNote.amount_paise).filter(
+                    FinanceDebitNote.status == "approved"
+                ),
+            ).where(FinanceDebitNote.bill_id == bill_id)
+        )
+    ).one()
+    return int(paid or 0) + int(debited or 0), int(notes)
 
 
 async def _opening_out(db: AsyncSession, row: FinanceInvoice | FinanceBill) -> OpeningBalance:
@@ -461,6 +473,7 @@ async def _opening_out(db: AsyncSession, row: FinanceInvoice | FinanceBill) -> O
             settled_paise=settled,
             credit_notes=notes,
         )
+    settled, notes = await _bill_settled(db, row.id)
     return OpeningBalance(
         key=f"supplier-{row.id}",
         kind="supplier",
@@ -468,8 +481,9 @@ async def _opening_out(db: AsyncSession, row: FinanceInvoice | FinanceBill) -> O
         as_of=row.bill_date,
         due=row.due_date,
         amount_paise=row.amount_paise,
-        settled_paise=await _bill_settled(db, row.id),
-        credit_notes=0,
+        settled_paise=settled,
+        # Debit notes, for a supplier.
+        credit_notes=notes,
     )
 
 
@@ -591,15 +605,15 @@ async def remove_opening(
     db: AsyncSession, tenant_id: int, user_id: int, key: str, *, ip: str | None
 ) -> None:
     """Removes an opening balance recorded by mistake. One that has been paid or has a credit
-    note stays: it is part of the books, and is settled instead."""
+    or debit note stays: it is part of the books, and is settled instead."""
     row = await _opening_row(db, tenant_id, key)
     current = await _opening_out(db, row)
     await ensure_open(db, tenant_id, current.as_of)
     if current.settled_paise or current.credit_notes:
         raise ApiError(
             "opening_in_use",
-            "Payments or credit notes are recorded against this balance, so it stays in the "
-            "books. Change its amount instead.",
+            "Payments, credit notes or debit notes are recorded against this balance, so it "
+            "stays in the books. Change its amount instead.",
             409,
         )
     await db.delete(row)

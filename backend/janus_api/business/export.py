@@ -45,6 +45,7 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "finance_credit_notes",
         "finance_bills",
         "finance_bill_payments",
+        "finance_debit_notes",
         "finance_bank_lines",
         "finance_budget_lines",
         "finance_budget_movements",

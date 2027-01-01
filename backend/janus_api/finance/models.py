@@ -237,6 +237,34 @@ class FinanceBillPayment(Base):
     idempotency_key: Mapped[str] = mapped_column(String(80))
 
 
+class FinanceDebitNote(Base):
+    """Money a vendor takes off its bill: short, damaged or wrongly priced goods. It reduces what is
+    owed only once someone other than the person who raised it approves."""
+
+    __tablename__ = "finance_debit_notes"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "number", name="uq_finance_debit_notes_number"),
+        UniqueConstraint("tenant_id", "idempotency_key", name="uq_finance_debit_notes_key"),
+        CheckConstraint("amount_paise > 0", name="ck_finance_debit_notes_amount"),
+        CheckConstraint(
+            "status IN ('pending', 'approved', 'rejected')", name="ck_finance_debit_notes_status"
+        ),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id"))
+    bill_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("finance_bills.id"))
+    number: Mapped[str] = mapped_column(String(20))
+    # With GST, as the vendor's credit note shows it.
+    amount_paise: Mapped[int] = mapped_column(BigInteger)
+    reason: Mapped[str] = mapped_column(String(300))
+    status: Mapped[str] = mapped_column(String(10))
+    noted_on: Mapped[date] = mapped_column(Date)
+    created_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_by_name: Mapped[str] = mapped_column(String(160))
+    decided_by_name: Mapped[str | None] = mapped_column(String(160))
+    rejected_reason: Mapped[str | None] = mapped_column(String(300))
+    idempotency_key: Mapped[str] = mapped_column(String(80))
+
+
 class FinanceFundRequest(Base):
     """A request for money from a budget line. Approval allocates the money to that line."""
 

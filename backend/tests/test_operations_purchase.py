@@ -2,6 +2,7 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from janus_api.portfolio.periods import today_ist
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 
@@ -85,7 +86,10 @@ async def test_an_order_is_raised_and_goods_received_against_it_up_to_what_is_du
         "/v1/operations/purchase-orders", headers={**owner.headers, **_key("po-new")}, json=ORDER
     )
     assert raised.status_code == 201, raised.text
-    assert raised.json()["number"] == "PO-2026-0102" and raised.json()["lines"][0]["received"] == 0
+    assert (
+        raised.json()["number"] == f"PO-{today_ist().year}-0102"
+        and raised.json()["lines"][0]["received"] == 0
+    )
     again = await client.post(
         "/v1/operations/purchase-orders", headers={**owner.headers, **_key("po-new")}, json=ORDER
     )
