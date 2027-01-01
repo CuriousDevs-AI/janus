@@ -283,6 +283,8 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
       { label: "My onboarding", href: "/workspace/hr-people?view=my-onboarding", icon: UserRoundPlus },
       { label: "Document Center", href: "/workspace/hr-people?view=document-center", icon: FileText },
       { label: "My documents", href: "/workspace/hr-people?view=my-documents", icon: FileText },
+      { label: "Training", href: "/workspace/hr-people?view=training", icon: BookOpen },
+      { label: "My Assets & Requests", href: "/workspace/hr-people?view=assets", icon: Monitor },
       { label: "Ask about policy", href: "/workspace/hr-people?view=policy-qa", icon: CuriousdevsLogo },
     ] },
     { title: "Salary", items: [
@@ -301,6 +303,7 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
     { title: "Attendance", items: [
       { label: "Attendance Info", href: "/workspace/hr-people?view=attendance-info", icon: CalendarClock },
       { label: "Regularization & Permission", href: "/workspace/hr-people?view=my-regularization", icon: ClipboardList },
+      { label: "Shifts & Roster", href: "/workspace/hr-people?view=shifts", icon: CalendarClock },
     ] },
     { title: "Team", items: [
       { label: "My Team", href: "/workspace/hr-people?view=team", icon: Users, requiredPermission: "hr:team" },
@@ -321,9 +324,6 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
       { label: "Signature & Audit", href: "/workspace/hr-people?view=signatures", icon: FileCheck2, requiredPermission: "hr:manage" },
       { label: "Payroll", href: "/workspace/hr-people?view=payroll", icon: Receipt, requiredPermission: "hr:payroll:read" },
       { label: "CTC & Salary Structure", href: "/workspace/hr-people?view=ctc", icon: Calculator, requiredPermission: "hr:payroll:read" },
-      { label: "Shifts & Roster", href: "/workspace/hr-people?view=shifts", icon: CalendarClock, requiredPermission: "hr:read" },
-      { label: "Training", href: "/workspace/hr-people?view=training", icon: BookOpen, requiredPermission: "hr:read" },
-      { label: "My Assets & Requests", href: "/workspace/hr-people?view=assets", icon: Monitor, requiredPermission: "hr:read" },
       { label: "Loans & Advances", href: "/workspace/hr-people?view=loans", icon: CreditCard, requiredPermission: "hr:read" },
       { label: "HR Reports", href: "/workspace/hr-people?view=reports", icon: FileText, requiredPermission: "hr:read" },
       { label: "HR Compliance", href: "/workspace/hr-people?view=compliance", icon: ShieldCheck, requiredPermission: "hr:read" },

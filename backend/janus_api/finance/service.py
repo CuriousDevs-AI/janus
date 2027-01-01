@@ -106,6 +106,16 @@ async def record_bill(
     return row.number
 
 
+async def payroll_posted(db: AsyncSession, tenant_id: int, month: date) -> bool:
+    """Whether this month's salaries are already in the books."""
+    found = await db.scalar(
+        select(FinancePayrollPosting.id).where(
+            FinancePayrollPosting.tenant_id == tenant_id, FinancePayrollPosting.month == month
+        )
+    )
+    return found is not None
+
+
 async def post_payroll(
     db: AsyncSession,
     tenant_id: int,
@@ -125,12 +135,7 @@ async def post_payroll(
         raise ApiError("no_salaries", "There are no salaries on record to post.", 422)
     if not 0 <= tds_paise < amount_paise:
         raise ApiError("invalid_tds", "TDS on salaries must be less than the salaries.", 422)
-    exists = await db.scalar(
-        select(FinancePayrollPosting.id).where(
-            FinancePayrollPosting.tenant_id == tenant_id, FinancePayrollPosting.month == month
-        )
-    )
-    if exists is not None:
+    if await payroll_posted(db, tenant_id, month):
         return False
     next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
     await ensure_open(db, tenant_id, next_month - timedelta(days=1))

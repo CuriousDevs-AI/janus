@@ -1,11 +1,11 @@
 """The monthly payroll run: each person's pay for the days worked and the deductions India's rules
 make from it, kept as payslips so later months know what was paid and deducted.
 
-Rules for FY 2025-26 (as lib/hr/statutory.ts): pay is split 50% basic, 20% house rent allowance
-and the rest special allowance; provident fund is 12% of basic up to ₹15,000; ESI 0.75% while
-gross is ₹21,000 or less; professional tax by the branch's state (Karnataka, Maharashtra); income
-tax under the new regime with the ₹75,000 standard deduction, the section 87A rebate up to ₹12
-lakh with marginal relief, and 4% cess.
+Rules for FY 2025-26: pay is split 50% basic, 20% house rent allowance and the rest special
+allowance; provident fund is 12% of basic up to ₹15,000; ESI 0.75% while the monthly salary is
+₹21,000 or less; professional tax by the branch's state (Karnataka, Maharashtra); income tax
+under the new regime with the ₹75,000 standard deduction, the section 87A rebate up to ₹12 lakh
+with marginal relief, and 4% cess.
 
 TDS is worked out the way an employer does it: the year's pay is projected (what was paid in
 earlier months of the financial year, this month, and the current salary for the months left),
@@ -13,15 +13,20 @@ the year's tax on it is found, the TDS already deducted is taken off, and the re
 the months left. Earlier months of the year with no run in Janus count at the pay then in force,
 with their share of the tax taken as deducted, and the payslip says so. Someone on the old regime
 is not calculated: their TDS is left for the accountant, and the payslip says that too.
+
+Days not paid come from HR's own records: approved leave of a type that is not paid, and days
+marked absent with no leave for them. Expense claims HR approved are paid with the salary, and the
+month's instalment of a loan is taken from it; neither changes the pay, its deductions or its tax.
 """
 
+import hashlib
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.hr.models import HrPayslip, HrRecord
@@ -53,8 +58,9 @@ def provident_fund(basic: int) -> int:
     return _round(min(basic, PF_WAGE_CEILING) * PF_RATE)
 
 
-def esi(gross: int) -> int:
-    return math.ceil(gross * ESI_RATE) if 0 < gross <= ESI_GROSS_LIMIT else 0
+def esi(gross: int, salary: int) -> int:
+    """`salary` is the full month's: a short month brings no higher salary under the limit."""
+    return math.ceil(gross * ESI_RATE) if gross > 0 and salary <= ESI_GROSS_LIMIT else 0
 
 
 def professional_tax(branch: str, gross: int, month: date) -> int:
@@ -108,6 +114,10 @@ class Person:
     left: date | None
     salary_now: int
     history: list[tuple[date, int]] = field(default_factory=list)
+    # The days not paid.
+    unpaid: frozenset[date] = frozenset()
+    uan: str | None = None
+    bank: str | None = None
 
     def salary_for(self, month: date) -> int:
         """The monthly pay in force for a month, from the revision history where there is one."""
@@ -116,12 +126,22 @@ class Person:
         applicable = [pay for start, pay in self.history if start <= month]
         return applicable[-1] if applicable else self.history[0][1]
 
-    def days(self, month: date) -> tuple[int, int]:
-        """(days paid, days in the month) for the days between joining and leaving."""
+    def _span(self, month: date) -> tuple[date, date]:
         last = _last_day(month)
-        start = max(month, self.joined) if self.joined else month
-        end = min(last, self.left) if self.left else last
-        return max(0, (end - start).days + 1), last.day
+        return (
+            max(month, self.joined) if self.joined else month,
+            min(last, self.left) if self.left else last,
+        )
+
+    def unpaid_in(self, month: date) -> int:
+        start, end = self._span(month)
+        return sum(1 for day in self.unpaid if start <= day <= end)
+
+    def days(self, month: date) -> tuple[int, int]:
+        """(days paid, days in the month): those between joining and leaving, less the unpaid."""
+        start, end = self._span(month)
+        paid = (end - start).days + 1 - self.unpaid_in(month)
+        return max(0, paid), _last_day(month).day
 
     def pay(self, month: date) -> int:
         paid, total = self.days(month)
@@ -142,6 +162,8 @@ class Slip:
     pt: int
     tds: int | None
     note: str
+    claims: int = 0
+    loan: int = 0
 
     @property
     def gross(self) -> int:
@@ -159,6 +181,76 @@ def _date(value: Any) -> date | None:
         return None
 
 
+WEEK = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def _month_of(day: date) -> date:
+    return day.replace(day=1)
+
+
+async def _unpaid_days(db: AsyncSession, tenant_id: int) -> dict[str, set[date]]:
+    """Each person's days without pay, from approved leave and attendance."""
+    rows = (
+        await db.scalars(
+            select(HrRecord).where(
+                HrRecord.tenant_id == tenant_id,
+                or_(
+                    HrRecord.kind.in_(("leave", "config")),
+                    (HrRecord.kind == "attendance") & (HrRecord.data["status"].astext == "absent"),
+                ),
+            )
+        )
+    ).all()
+    settings: dict[str, Any] = {}
+    closed: set[date] = set()
+    for row in rows:
+        value = row.data.get("value")
+        if row.key == "operations.settings" and isinstance(value, dict):
+            settings = value
+        elif row.key == "operations.customHolidays" and isinstance(value, list):
+            closed = {
+                d for item in value if isinstance(item, dict) and (d := _date(item.get("date")))
+            }
+    types = settings.get("leaveTypes")
+    unpaid_types = (
+        {str(t.get("id")) for t in types if isinstance(t, dict) and t.get("paid") is False}
+        if isinstance(types, list)
+        else {"unpaid"}
+    )
+    week = set(settings.get("workWeek") or WEEK[:5])
+    days: dict[str, set[date]] = {}
+    covered: dict[str, set[date]] = {}
+    for row in rows:
+        if row.kind != "leave" or row.data.get("status") != "approved":
+            continue
+        start, end = _date(row.data.get("from")), _date(row.data.get("to"))
+        if start is None or end is None or end < start or (end - start).days > 400:
+            continue
+        span = {start + timedelta(days=n) for n in range((end - start).days + 1)}
+        covered.setdefault(row.subject, set()).update(span)
+        if str(row.data.get("type")) in unpaid_types:
+            own = days.setdefault(row.subject, set())
+            own.update(d for d in span if WEEK[d.weekday()] in week and d not in closed)
+            # A whole month away is a whole month without pay, weekly offs included.
+            cursor = _month_of(start)
+            while cursor <= end:
+                if start <= cursor and _last_day(cursor) <= end:
+                    own.update(d for d in span if _month_of(d) == cursor)
+                cursor = _next(cursor)
+    for row in rows:
+        if row.kind == "attendance" and (day := _date(row.data.get("date"))):
+            if day not in covered.get(row.subject, set()):
+                days.setdefault(row.subject, set()).add(day)
+    return days
+
+
+def _bank(data: dict[str, Any]) -> str | None:
+    """The bank as a payslip shows it: its name and the account's last four digits."""
+    last = "".join(c for c in str(data.get("bankAccountLast4") or "") if c.isdigit())[-4:]
+    name = str(data.get("bankName") or "").strip()[:60]
+    return f"{name or 'Account'} ending {last}" if last else None
+
+
 async def people(db: AsyncSession, tenant_id: int) -> list[Person]:
     """Everyone on the payroll, from HR's employee records and the exits HR has recorded."""
     rows = (
@@ -174,6 +266,7 @@ async def people(db: AsyncSession, tenant_id: int) -> list[Person]:
             day = _date(row.data.get("lastWorkingDay"))
             if day:
                 left[str(row.data.get("employeeId") or row.subject)] = day
+    unpaid = await _unpaid_days(db, tenant_id)
     out = []
     for row in rows:
         data = row.data
@@ -199,6 +292,9 @@ async def people(db: AsyncSession, tenant_id: int) -> list[Person]:
                 left=left.get(key),
                 salary_now=salary,
                 history=history,
+                unpaid=frozenset(unpaid.get(key, ())),
+                uan=str(data.get("uan") or "").strip()[:20] or None,
+                bank=_bank(data),
             )
         )
     return sorted(out, key=lambda person: person.name.casefold())
@@ -254,7 +350,7 @@ def slip(person: Person, month: date, earlier: dict[date, tuple[int, int]]) -> S
         hra=hra,
         special=special,
         pf=provident_fund(basic),
-        esi=esi(gross),
+        esi=esi(gross, person.salary_for(month)),
         pt=professional_tax(person.branch, gross, month),
         tds=tds,
         note=" ".join(notes),
@@ -294,21 +390,97 @@ async def stored(db: AsyncSession, tenant_id: int, month: date) -> list[HrPaysli
     )
 
 
-async def preview(db: AsyncSession, tenant_id: int, month: date) -> list[Slip]:
+@dataclass
+class Month:
+    """A month as it would be run now: its payslips, and which claims and loans they settle."""
+
+    slips: list[Slip]
+    claims: list[str]
+    loans: dict[str, int]
+
+    @property
+    def digest(self) -> str:
+        """Changes with any figure on any payslip, so what was approved is what gets locked."""
+        text = repr(
+            [
+                (s.person.key, s.paid_days, s.gross, s.pf, s.esi, s.pt, s.tds, s.claims, s.loan)
+                for s in self.slips
+            ]
+        )
+        return hashlib.sha256((text + repr(sorted(self.claims))).encode()).hexdigest()
+
+
+def rupees(value: Any) -> int:
+    try:
+        return _round(Decimal(str(value or 0)))
+    except ArithmeticError:
+        return 0
+
+
+async def work_out(db: AsyncSession, tenant_id: int, month: date) -> Month:
     """The month's payslips as they would be run now, without keeping them."""
     earlier = await _earlier(db, tenant_id, month)
-    slips = [
-        slip(person, month, earlier.get(person.key, {})) for person in await people(db, tenant_id)
-    ]
-    return [item for item in slips if item is not None]
+    rows = (
+        await db.scalars(
+            select(HrRecord)
+            .where(
+                HrRecord.tenant_id == tenant_id,
+                or_(
+                    (HrRecord.kind == "expense") & (HrRecord.data["status"].astext == "approved"),
+                    (HrRecord.kind == "loan")
+                    & HrRecord.data["status"].astext.in_(("disbursed", "repaying")),
+                ),
+            )
+            .order_by(HrRecord.id)
+        )
+    ).all()
+    out = Month([], [], {})
+    for person in await people(db, tenant_id):
+        made = slip(person, month, earlier.get(person.key, {}))
+        if made is None:
+            continue
+        claims = loan = 0
+        for row in rows:
+            if row.subject != person.key:
+                continue
+            if row.kind == "expense":
+                day = _date(row.data.get("submittedAt"))
+                amount = rupees(row.data.get("amount"))
+                if amount > 0 and (day is None or day <= _last_day(month)):
+                    claims += amount
+                    out.claims.append(row.key)
+                continue
+            # A loan is paid back from the month after it was given.
+            given = _date(row.data.get("approvedAt"))
+            left = rupees(row.data.get("amount")) - rupees(row.data.get("totalRepaid"))
+            due = min(left, rupees(row.data.get("monthlyEmi")), max(0, made.net - loan))
+            if due > 0 and (given is None or given < month):
+                loan += due
+                out.loans[row.key] = due
+        out.slips.append(replace(made, claims=claims, loan=loan))
+    return out
 
 
-async def run(db: AsyncSession, tenant_id: int, month: date, user_id: int) -> list[HrPayslip]:
-    """Keeps the month's payslips. A month is run once: asking again returns the same payslips."""
-    kept = await stored(db, tenant_id, month)
-    if kept:
-        return kept
-    for item in await preview(db, tenant_id, month):
+async def preview(db: AsyncSession, tenant_id: int, month: date) -> list[Slip]:
+    return (await work_out(db, tenant_id, month)).slips
+
+
+async def person_slip(
+    db: AsyncSession, tenant_id: int, key: str, month: date, left: date
+) -> Slip | None:
+    """What a month would pay someone whose last day is `left`, for their final settlement."""
+    earlier = await _earlier(db, tenant_id, month)
+    for person in await people(db, tenant_id):
+        if person.key == key:
+            return slip(replace(person, left=left), month, earlier.get(key, {}))
+    return None
+
+
+async def keep(
+    db: AsyncSession, tenant_id: int, month: date, user_id: int, slips: list[Slip]
+) -> list[HrPayslip]:
+    """Keeps the month's payslips (the caller has checked it has none)."""
+    for item in slips:
         db.add(
             HrPayslip(
                 tenant_id=tenant_id,
@@ -328,6 +500,11 @@ async def run(db: AsyncSession, tenant_id: int, month: date, user_id: int) -> li
                 tds_paise=None if item.tds is None else item.tds * 100,
                 net_paise=item.net * 100,
                 note=item.note or None,
+                unpaid_days=item.person.unpaid_in(month),
+                claims_paise=item.claims * 100,
+                loan_paise=item.loan * 100,
+                uan=item.person.uan,
+                bank=item.person.bank,
                 run_by=user_id,
             )
         )
@@ -350,6 +527,20 @@ class Line:
     tds: int | None
     net: int
     note: str
+    basic: int = 0
+    hra: int = 0
+    special: int = 0
+    unpaid_days: int = 0
+    claims: int = 0
+    loan: int = 0
+    pan: str | None = None
+    uan: str | None = None
+    bank: str | None = None
+
+    @property
+    def payable(self) -> int:
+        """What reaches the person's bank: the net pay, their claims, less the loan instalment."""
+        return self.net + self.claims - self.loan
 
 
 def line_of(item: Slip | HrPayslip) -> Line:
@@ -366,6 +557,15 @@ def line_of(item: Slip | HrPayslip) -> Line:
             tds=item.tds,
             net=item.net,
             note=item.note,
+            basic=item.basic,
+            hra=item.hra,
+            special=item.special,
+            unpaid_days=item.person.unpaid_in(item.month),
+            claims=item.claims,
+            loan=item.loan,
+            pan=item.person.pan,
+            uan=item.person.uan,
+            bank=item.person.bank,
         )
     return Line(
         key=item.employee_key,
@@ -379,4 +579,13 @@ def line_of(item: Slip | HrPayslip) -> Line:
         tds=None if item.tds_paise is None else item.tds_paise // 100,
         net=item.net_paise // 100,
         note=item.note or "",
+        basic=item.basic_paise // 100,
+        hra=item.hra_paise // 100,
+        special=item.special_paise // 100,
+        unpaid_days=item.unpaid_days,
+        claims=item.claims_paise // 100,
+        loan=item.loan_paise // 100,
+        pan=item.pan,
+        uan=item.uan,
+        bank=item.bank,
     )

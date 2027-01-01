@@ -24,7 +24,7 @@ export function EmployeeFormDialog({ employee, actorId, onClose }: { employee?: 
   const { employees, addEmployee, updateEmployee, reassignManager, addOnboardingTask } = useHrPeopleStore();
   const log = useHrOperationsStore((state) => state.log);
   const editing = Boolean(employee);
-  const [form, setForm] = React.useState({ name: employee?.name ?? "", email: employee?.email ?? "", phone: employee?.phone ?? "", title: employee?.title ?? "", department: employee?.department ?? "", branch: employee?.branch ?? "", type: employee?.employmentType ?? "full_time" as HrEmployee["employmentType"], joiningDate: employee?.joiningDate ?? todayIst(), birthDate: employee?.birthDate ?? "", managerId: employee?.managerId ?? "", salary: "", checklist: true });
+  const [form, setForm] = React.useState({ pan: employee?.pan ?? "", uan: employee?.uan ?? "", taxRegime: employee?.taxRegime ?? "new" as "new" | "old", bankName: employee?.bankName ?? "", bankAccountLast4: employee?.bankAccountLast4 ?? "", name: employee?.name ?? "", email: employee?.email ?? "", phone: employee?.phone ?? "", title: employee?.title ?? "", department: employee?.department ?? "", branch: employee?.branch ?? "", type: employee?.employmentType ?? "full_time" as HrEmployee["employmentType"], joiningDate: employee?.joiningDate ?? todayIst(), birthDate: employee?.birthDate ?? "", managerId: employee?.managerId ?? "", salary: "", checklist: true });
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((state) => ({ ...state, [key]: value }));
   const actor = actorDisplayName(employees.find((item) => item.id === actorId)?.name);
   const blocked = employee ? subordinatesOf(employees, employee.id) : new Set<string>();
@@ -39,15 +39,17 @@ export function EmployeeFormDialog({ employee, actorId, onClose }: { employee?: 
   const today = todayIst();
   const salary = form.salary.trim() === "" ? 0 : Number(form.salary);
   const error = form.name.trim().length < 2 ? "Enter the full name." : !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) ? "Enter a valid work email." : employees.some((item) => item.id !== employee?.id && item.email.toLowerCase() === email) ? "Someone already has this email." : form.phone.trim() && !phone ? "Enter a 10-digit Indian mobile number, or leave it blank." : form.title.trim().length < 2 ? "Enter the role." : form.department.trim().length < 2 ? "Enter the department." : form.branch.trim().length < 2 ? "Enter the branch." : !joining ? "Enter a valid joining date." : joining > `${Number(today.slice(0, 4)) + 1}${today.slice(4)}` ? "The joining date is more than a year away." : form.birthDate && (!parseDate(form.birthDate) || form.birthDate > `${Number(today.slice(0, 4)) - 16}${today.slice(4)}` || form.birthDate < "1940-01-01") ? "Check the date of birth. People must be at least 16." : !editing && !form.managerId && managers.length > 0 ? "Choose who they report to." : !editing && (!Number.isFinite(salary) || salary < 0 || salary > 10_000_000) ? "Monthly pay must be between ₹0 and ₹1 crore." : "";
+  const pay = { pan: form.pan.trim().toUpperCase() || undefined, uan: form.uan.trim() || undefined, taxRegime: form.taxRegime, bankName: form.bankName.trim() || undefined, bankAccountLast4: form.bankAccountLast4.trim() || undefined };
+  const payError = pay.pan && !/^[A-Z]{5}\d{4}[A-Z]$/.test(pay.pan) ? "A PAN is 5 letters, 4 digits and a letter." : pay.uan && !/^\d{12}$/.test(pay.uan) ? "A UAN is 12 digits." : pay.bankAccountLast4 && !/^\d{4}$/.test(pay.bankAccountLast4) ? "Enter only the last 4 digits of the bank account." : "";
   const showError = Boolean(error) && (form.name !== "" || form.email !== "");
   const manager = managers.find((item) => item.id === form.managerId);
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (error || !joining) return;
+    if (error || payError || !joining) return;
     if (employee) {
-      const patch: Partial<HrEmployee> = { name: form.name.trim(), email, phone: phone || form.phone.trim(), title: form.title.trim(), department: form.department.trim(), branch: form.branch.trim(), location: form.branch.trim(), employmentType: form.type, joiningDate: joining, birthDate: form.birthDate || undefined };
-      const changed = (Object.keys(patch) as (keyof HrEmployee)[]).filter((key) => patch[key] !== employee[key] && !(key === "location" && patch.branch === employee.branch));
+      const patch: Partial<HrEmployee> = { name: form.name.trim(), email, phone: phone || form.phone.trim(), title: form.title.trim(), department: form.department.trim(), branch: form.branch.trim(), location: form.branch.trim(), employmentType: form.type, joiningDate: joining, birthDate: form.birthDate || undefined, ...pay };
+      const changed = (Object.keys(patch) as (keyof HrEmployee)[]).filter((key) => patch[key] !== (employee[key] ?? (key === "taxRegime" ? "new" : undefined)) && !(key === "location" && patch.branch === employee.branch));
       const managerChanged = (form.managerId || null) !== employee.managerId;
       if (changed.length) updateEmployee(employee.id, patch);
       const moved = managerChanged ? reassignManager(employee.id, form.managerId || null, manager?.name ?? null) : 0;
@@ -57,7 +59,7 @@ export function EmployeeFormDialog({ employee, actorId, onClose }: { employee?: 
     } else {
       const id = nextEmployeeIds(employees, 1)[0];
       const onboarding = form.checklist || joining > today;
-      const created: HrEmployee = { id, name: form.name.trim(), email, phone: phone || "", title: form.title.trim(), department: form.department.trim(), branch: form.branch.trim(), managerId: form.managerId || null, managerName: manager?.name ?? null, status: onboarding ? "onboarding" : "active", employmentType: form.type, joiningDate: joining, location: form.branch.trim(), avatarColor: palette[employees.length % palette.length], birthDate: form.birthDate || undefined, salaryMonthly: salary, onboardingPercent: onboarding ? 0 : 100, documentsDue: onboarding ? 3 : 0 };
+      const created: HrEmployee = { ...pay, id, name: form.name.trim(), email, phone: phone || "", title: form.title.trim(), department: form.department.trim(), branch: form.branch.trim(), managerId: form.managerId || null, managerName: manager?.name ?? null, status: onboarding ? "onboarding" : "active", employmentType: form.type, joiningDate: joining, location: form.branch.trim(), avatarColor: palette[employees.length % palette.length], birthDate: form.birthDate || undefined, salaryMonthly: salary, onboardingPercent: onboarding ? 0 : 100, documentsDue: onboarding ? 3 : 0 };
       addEmployee(created);
       if (form.checklist) standardChecklist(created).forEach(addOnboardingTask);
       log({ recordId: id, actorId, action: "employee_added", reason: `${actor} added ${created.name}${form.checklist ? " with an onboarding checklist" : ""}` });
@@ -81,11 +83,19 @@ export function EmployeeFormDialog({ employee, actorId, onClose }: { employee?: 
         <HrField label="Date of birth · optional"><Input type="date" value={form.birthDate} onChange={(event) => set("birthDate", event.target.value)} className="rounded-none" /></HrField>
         {!editing && <HrField label="Monthly pay (₹) · optional"><Input type="number" min={0} inputMode="numeric" value={form.salary} onChange={(event) => set("salary", event.target.value)} className="rounded-none" /></HrField>}
       </div>
+      <fieldset className="grid gap-4 border border-border p-4 sm:grid-cols-2"><legend className="px-1 text-xs font-medium">For payroll · optional</legend>
+        <HrField label="PAN"><Input maxLength={10} autoComplete="off" value={form.pan} onChange={(event) => set("pan", event.target.value)} className="rounded-none uppercase" /></HrField>
+        <HrField label="UAN (provident fund)"><Input maxLength={12} inputMode="numeric" autoComplete="off" value={form.uan} onChange={(event) => set("uan", event.target.value)} className="rounded-none" /></HrField>
+        <HrField label="Bank"><Input maxLength={60} value={form.bankName} onChange={(event) => set("bankName", event.target.value)} className="rounded-none" /></HrField>
+        <HrField label="Account, last 4 digits"><Input maxLength={4} inputMode="numeric" autoComplete="off" value={form.bankAccountLast4} onChange={(event) => set("bankAccountLast4", event.target.value)} className="rounded-none" /></HrField>
+        <HrField label="Income tax regime"><select className={hrInputClass} value={form.taxRegime} onChange={(event) => set("taxRegime", event.target.value as "new" | "old")}><option value="new">New regime</option><option value="old">Old regime (TDS worked out by your accountant)</option></select></HrField>
+        <p className="self-end text-xs text-muted-foreground">Printed on payslips. Only HR and the person can see these.</p>
+      </fieldset>
       <datalist id="emp-branches">{branches.map((item) => <option key={item} value={item} />)}</datalist>
       {editing && employee && (form.managerId || null) !== employee.managerId && <p className="border border-info/30 bg-info-muted px-3 py-2 text-xs text-info">Leave and expense requests still waiting on {employee.managerName ?? "the old manager"} move to {manager?.name ?? "HR"}.</p>}
       {!editing && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.checklist} onChange={(event) => set("checklist", event.target.checked)} />Create the standard onboarding checklist</label>}
-      {showError && <p role="alert" className="text-sm text-danger">{error}</p>}
-      <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button disabled={Boolean(error)}>{editing ? "Save changes" : "Add employee"}</Button></div>
+      {(showError || payError) && <p role="alert" className="text-sm text-danger">{showError ? error : payError}</p>}
+      <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button disabled={Boolean(error || payError)}>{editing ? "Save changes" : "Add employee"}</Button></div>
     </form>
   </HrModal>;
 }

@@ -8,8 +8,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
-import { useHrOperationsStore, type HrPolicySettings } from "@/lib/stores/hr-operations-store";
+import { useHrOperationsStore, type ExpenseEvidence, type HrPolicySettings } from "@/lib/stores/hr-operations-store";
 import { whenSaved } from "@/lib/stores/hr-server-sync";
+import { message } from "@/lib/api/client";
+import { hrFileUrl, uploadHrFile } from "@/lib/hr/files";
 import { canManageHr } from "@/lib/hr/people-access";
 import { isTeamOf } from "@/lib/hr/leave";
 import { HrEmpty, HrHistoryAction, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
@@ -18,7 +20,6 @@ import { formatDateTime } from "@/lib/format";
 
 export const expenseLabels: Record<HrExpenseClaim["category"], string> = { travel: "Travel", meals: "Meals", phone: "Phone", supplies: "Supplies", other: "Other" };
 export const RECEIPT_ABOVE = 1000;
-const MAX_RECEIPT = 1024 * 1024;
 const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
 /** Who may decide a claim at its current step. Nobody decides their own claim. */
@@ -101,17 +102,24 @@ function SubmitDialog({ actor, onClose }: { actor: HrEmployee; onClose: () => vo
   function pick(event: React.ChangeEvent<HTMLInputElement>) {
     const next = event.target.files?.[0] ?? null;
     setFileError("");
-    if (next && next.size > MAX_RECEIPT) { setFileError("Choose a receipt under 1 MB."); event.target.value = ""; setFile(null); return; }
     setFile(next);
   }
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (error || busy) return;
     setBusy(true);
-    const dataUrl = file ? await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error("The receipt couldn't be read.")); reader.readAsDataURL(file); }).catch(() => "") : "";
     const id = `expense-${crypto.randomUUID()}`;
-    addExpense({ id, employeeId: actor.id, employeeName: actor.name, category, amount: Math.round(value * 100) / 100, submittedAt: today, status: manager ? "manager_review" : "hr_review", approverName: manager?.name ?? "HR", receiptAttached: Boolean(file && dataUrl) });
-    saveEvidence(id, { description: description.trim(), date, filename: file?.name, mime: file?.type, dataUrl: dataUrl || undefined });
+    let receipt: { key: string; name: string; mime: string } | undefined;
+    try {
+      // The receipt first: a claim never says it has one that was not kept.
+      if (file) receipt = await uploadHrFile("expense", id, actor.id, file);
+    } catch (cause) {
+      setFileError(message(cause));
+      setBusy(false);
+      return;
+    }
+    addExpense({ id, employeeId: actor.id, employeeName: actor.name, category, amount: Math.round(value * 100) / 100, submittedAt: today, status: manager ? "manager_review" : "hr_review", approverName: manager?.name ?? "HR", receiptAttached: Boolean(receipt) });
+    saveEvidence(id, { description: description.trim(), date, filename: receipt?.name, mime: receipt?.mime, fileKey: receipt?.key });
     log({ recordId: id, actorId: actor.id, action: "submitted", reason: description.trim() });
     toast.success(`Claim submitted. ${manager ? `${manager.name} will review it.` : "HR will review it."}`);
     onClose();
@@ -124,7 +132,7 @@ function SubmitDialog({ actor, onClose }: { actor: HrEmployee; onClose: () => vo
         <HrField label="Date of expense"><Input type="date" min={min} max={today} value={date} onChange={(event) => setDate(event.target.value)} className="rounded-none" /></HrField>
       </div>
       <HrField label="Business purpose"><Textarea required maxLength={300} value={description} onChange={(event) => setDescription(event.target.value)} className="rounded-none" placeholder="e.g. Taxi to the Jaipur warehouse for stock handover" /></HrField>
-      <HrField label={`Receipt${value > RECEIPT_ABOVE ? " (required)" : " · optional"}`}><Input type="file" accept="image/*,.pdf,.txt" onChange={pick} className="rounded-none" /></HrField>
+      <HrField label={`Receipt, up to 5 MB${value > RECEIPT_ABOVE ? " (required)" : " · optional"}`}><Input type="file" accept="image/*,.pdf,.txt" onChange={pick} className="rounded-none" /></HrField>
       {fileError && <p role="alert" className="text-sm text-danger">{fileError}</p>}
       {showError && <p role="alert" className="text-sm text-danger">{error}</p>}
       <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={onClose} disabled={busy}>Cancel</Button><Button disabled={Boolean(error) || busy}>{busy ? "Submitting…" : "Submit claim"}</Button></div>
@@ -142,12 +150,12 @@ function ReasonDialog({ claim, onSubmit, onClose }: { claim: HrExpenseClaim; onS
   </HrModal>;
 }
 
-function DetailDialog({ claim, evidence, entries, nameOf, onClose }: { claim: HrExpenseClaim; evidence?: { description: string; date: string; filename?: string; dataUrl?: string }; entries: { id: string; actorId: string; action: string; reason: string; at: string }[]; nameOf: (id: string) => string; onClose: () => void }) {
+function DetailDialog({ claim, evidence, entries, nameOf, onClose }: { claim: HrExpenseClaim; evidence?: ExpenseEvidence; entries: { id: string; actorId: string; action: string; reason: string; at: string }[]; nameOf: (id: string) => string; onClose: () => void }) {
   return <HrModal open onOpenChange={(open) => !open && onClose()} title={`${claim.employeeName} · ${hrMoney(claim.amount)}`} description={`${expenseLabels[claim.category]} · submitted ${hrDate(claim.submittedAt)}`}>
     <div className="space-y-4 text-sm">
       <div className="flex items-center justify-between"><span className="text-muted-foreground">Approver: {claim.approverName}</span><HrStatus status={statusText[claim.status].replaceAll(" ", "_")} /></div>
       {evidence ? <div className="space-y-1 border border-border p-3"><p>{evidence.description}</p><p className="text-xs text-muted-foreground">Expense date {hrDate(evidence.date)}</p></div> : <p className="text-xs text-muted-foreground">No purpose was recorded for this older claim.</p>}
-      {evidence?.dataUrl ? <a className="inline-block text-sm text-accent underline" href={evidence.dataUrl} download={evidence.filename ?? "receipt"}>Download receipt{evidence.filename ? ` (${evidence.filename})` : ""}</a> : <p className="text-xs text-muted-foreground">{claim.receiptAttached ? `A receipt was attached but isn't stored.` : "No receipt attached."}</p>}
+      {evidence?.fileKey ? <a className="inline-block text-sm text-accent underline" href={hrFileUrl(evidence.fileKey)} target="_blank" rel="noreferrer">Open receipt{evidence.filename ? ` (${evidence.filename})` : ""}</a> : evidence?.dataUrl ? <a className="inline-block text-sm text-accent underline" href={evidence.dataUrl} download={evidence.filename ?? "receipt"}>Download receipt{evidence.filename ? ` (${evidence.filename})` : ""}</a> : <p className="text-xs text-muted-foreground">{claim.receiptAttached ? `A receipt was attached but isn't stored.` : "No receipt attached."}</p>}
       <div><h3 className="mb-2 text-sm font-semibold">History</h3>{entries.length ? <ol className="divide-y divide-border border border-border">{entries.map((item) => <li key={item.id} className="px-3 py-2"><HrHistoryAction action={item.action} reason={item.reason} /><p className="text-xs text-muted-foreground">{nameOf(item.actorId)} · {when(item.at)}</p></li>)}</ol> : <HrEmpty>No actions recorded yet.</HrEmpty>}</div>
     </div>
   </HrModal>;

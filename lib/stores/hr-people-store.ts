@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { scoped } from "@/lib/company/company";
 import { hrStorage } from "@/lib/stores/hr-browser";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { nextEmployeeIds } from "@/lib/hr/import";
 import { standardChecklist } from "@/lib/hr/onboarding";
 import type {
   ApprovalStatus,
@@ -56,12 +57,11 @@ interface HrPeopleState {
   updateExpense: (id: string, status: HrExpenseStatus, approvedById?: string) => void;
   addSignatureAudit: (audit: HrSignatureAudit) => void;
   updateCompliance: (id: string, status: HrComplianceItem["status"]) => void;
-  convertCandidate: (id: string) => string | null;
+  /** Opens an employee record on the terms of the offer they accepted. */
+  convertCandidate: (id: string, offer: { salaryMonthly: number; joiningDate: string; location: string }) => string | null;
   updateOnboardingTask: (id: string, status: HrOnboardingTask["status"]) => void;
   addOnboardingTask: (task: HrOnboardingTask) => void;
   updatePayrollIssue: (id: string, status: HrPayrollIssue["status"]) => void;
-  approvePayroll: (id: string) => void;
-  updatePayrollRun: (id: string, patch: Partial<HrPayrollRun>) => void;
   sendWhatsAppAction: (action: Omit<HrWhatsAppAction, "id" | "createdAt" | "status">) => void;
   reset: () => void;
 }
@@ -117,13 +117,13 @@ export const useHrPeopleStore = create<HrPeopleState>()(
       updateExpense: (id, status, approvedById) => set((state) => ({ expenseClaims: state.expenseClaims.map((expense) => expense.id === id ? { ...expense, status, ...(approvedById ? { approvedById } : {}) } : expense) })),
       addSignatureAudit: (audit) => set((state) => ({ signatureAudits: [audit, ...state.signatureAudits] })),
       updateCompliance: (id, status) => set((state) => ({ complianceItems: state.complianceItems.map((item) => item.id === id ? { ...item, status } : item) })),
-      convertCandidate: (id) => {
+      convertCandidate: (id, offer) => {
         let employeeId: string | null = null;
         set((state) => {
           const candidate = state.candidates.find((item) => item.id === id);
-          if (!candidate || candidate.convertedEmployeeId || state.employees.some((employee) => employee.email === candidate.email)) return state;
-          employeeId = nextId("emp");
-          const employee: HrEmployee = { id: employeeId, name: candidate.name, email: candidate.email, phone: candidate.phone, title: candidate.role, department: candidate.department, branch: "Gurugram", managerId: "emp-002", managerName: "Shaista Khan", status: "onboarding", employmentType: "full_time", joiningDate: new Date().toISOString().slice(0, 10), location: "Gurugram", avatarColor: "#2563eb", salaryMonthly: 0, onboardingPercent: 12, documentsDue: 3 };
+          if (!candidate || candidate.convertedEmployeeId || state.employees.some((employee) => employee.email.toLowerCase() === candidate.email.toLowerCase())) return state;
+          employeeId = nextEmployeeIds(state.employees, 1)[0];
+          const employee: HrEmployee = { id: employeeId, name: candidate.name, email: candidate.email, phone: candidate.phone, title: candidate.role, department: candidate.department, branch: offer.location, managerId: null, managerName: null, status: "onboarding", employmentType: "full_time", joiningDate: offer.joiningDate, location: offer.location, avatarColor: "#2563eb", salaryMonthly: offer.salaryMonthly, onboardingPercent: 12, documentsDue: 3 };
           const tasks = standardChecklist(employee);
           return { employees: [employee, ...state.employees], onboardingTasks: [...tasks, ...state.onboardingTasks], candidates: state.candidates.map((item) => item.id === id ? { ...item, stage: "accepted", convertedEmployeeId: employeeId! } : item) };
         });
@@ -132,8 +132,6 @@ export const useHrPeopleStore = create<HrPeopleState>()(
       addOnboardingTask: (task) => set((state) => ({ onboardingTasks: [...state.onboardingTasks, task] })),
       updateOnboardingTask: (id, status) => set((state) => ({ onboardingTasks: state.onboardingTasks.map((task) => task.id === id ? { ...task, status } : task) })),
       updatePayrollIssue: (id, status) => set((state) => ({ payrollIssues: state.payrollIssues.map((issue) => issue.id === id ? { ...issue, status } : issue) })),
-      updatePayrollRun: (id, patch) => set((state) => ({ payrollRuns: state.payrollRuns.map((run) => run.id === id ? { ...run, ...patch, updatedAt: new Date().toISOString() } : run) })),
-      approvePayroll: (id) => set((state) => ({ payrollRuns: state.payrollRuns.map((run) => run.id === id ? { ...run, status: "approved", updatedAt: new Date().toISOString() } : run) })),
       sendWhatsAppAction: (action) => set((state) => ({ whatsAppActions: [{ ...action, id: nextId("wa"), status: "queued", createdAt: new Date().toISOString() }, ...state.whatsAppActions] })),
       reset: () => set({ demoRole: "owner", ...seed() }),
     }),

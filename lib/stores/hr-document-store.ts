@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { scoped } from "@/lib/company/company";
 import { hrStorage } from "@/lib/stores/hr-browser";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { hrFileUrl } from "@/lib/hr/files";
 import type { HrDemoRole, HrDocument } from "@/lib/types";
 import type { SignatureRecord } from "@/lib/hr/document-content";
 
@@ -48,7 +49,9 @@ export const useHrDocumentStore = create<HrDocumentState>()(persist((set) => ({
   migrate: (persisted) => persisted as HrDocumentState,
 }));
 
-// Binary files stay out of Zustand/localStorage. Each version has an immutable key.
+/** Files uploaded since 2027 are on the server, under a key that starts with this; older ones are only in the browser they were added from. */
+export const ON_SERVER = "srv:";
+
 function openFiles(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open("janus-hr-demo-files", 1);
@@ -57,20 +60,13 @@ function openFiles(): Promise<IDBDatabase> {
     request.onsuccess = () => resolve(request.result);
   });
 }
-export async function saveHrFile(key: string, file: File): Promise<void> {
-  if (file.size > 10 * 1024 * 1024) throw new Error("Choose a file up to 10 MB.");
-  const db = await openFiles();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction("files", "readwrite");
-      transaction.objectStore("files").add(file, key);
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(new Error("The file could not be stored. Browser storage may be full."));
-      transaction.onabort = () => reject(new Error("The local file upload was interrupted."));
-    });
-  } finally { db.close(); }
-}
 export async function loadHrFile(key: string): Promise<Blob | null> {
+  if (key.startsWith(ON_SERVER)) {
+    const answer = await fetch(hrFileUrl(key.slice(ON_SERVER.length)));
+    if (answer.status === 404) return null;
+    if (!answer.ok) throw new Error("The file could not be opened.");
+    return answer.blob();
+  }
   const db = await openFiles();
   try {
     return await new Promise<Blob | null>((resolve, reject) => {

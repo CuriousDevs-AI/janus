@@ -65,7 +65,12 @@ export function exitChecklist(): HrExitTask[] {
 }
 
 
+/** What someone leaving told HR. Kept per exit; only HR can read it. */
+export interface HrExitInterview { reason: string; enjoyed: string; improve: string; wouldReturn: "yes" | "no" | "maybe"; rating: number; feedback: string; savedAt: string }
+
 interface HrLifecycleState {
+  exitInterviews: Record<string, HrExitInterview>;
+  setExitInterview: (exitId: string, answers: HrExitInterview) => void;
   candidateDetails: Record<string, HrCandidateDetail>;
   exits: HrExitRecord[];
   onboardingNotes: Record<string, HrLifecycleEvent[]>;
@@ -78,12 +83,14 @@ interface HrLifecycleState {
   addOnboardingNote: (id: string, event: HrLifecycleEvent) => void;
 }
 
-export const blankCandidateDetail = (): HrCandidateDetail => ({ source: "Direct application", interviewAt: "", notes: [], offer: { salaryMonthly: 0, joiningDate: "", location: "Gurugram", status: "draft", version: 1 }, events: [] });
+export const blankCandidateDetail = (): HrCandidateDetail => ({ source: "Direct application", interviewAt: "", notes: [], offer: { salaryMonthly: 0, joiningDate: "", location: "", status: "draft", version: 1 }, events: [] });
 
 export const useHrLifecycleStore = create<HrLifecycleState>()(persist((set) => ({
   candidateDetails: {},
   exits: [],
   onboardingNotes: {},
+  exitInterviews: {},
+  setExitInterview: (exitId, answers) => set((state) => ({ exitInterviews: { ...state.exitInterviews, [exitId]: answers } })),
   setCandidateDetail: (id, patch) => set((state) => ({ candidateDetails: { ...state.candidateDetails, [id]: { ...(state.candidateDetails[id] ?? blankCandidateDetail()), ...patch } } })),
   addCandidateEvent: (id, event) => set((state) => {
     const detail = state.candidateDetails[id] ?? blankCandidateDetail();

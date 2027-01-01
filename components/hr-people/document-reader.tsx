@@ -6,7 +6,7 @@ import * as React from "react";
 import { Download, Maximize2, Minus, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { loadHrFile, type DocumentExtras } from "@/lib/stores/hr-document-store";
+import { loadHrFile, ON_SERVER, type DocumentExtras } from "@/lib/stores/hr-document-store";
 import { blocksFromText, sampleMarkup, type Block } from "@/lib/hr/document-content";
 import type { HrDocument, HrEmployee } from "@/lib/types";
 
@@ -28,7 +28,7 @@ export function useDocumentSource(document: HrDocument, employee: HrEmployee | u
     let url = "";
     loadHrFile(key).then(async (blob) => {
       if (cancelled) return;
-      if (!blob) { setFile({ kind: "error", message: "The stored file could not be found in this browser." }); return; }
+      if (!blob) { setFile({ kind: "error", message: key.startsWith(ON_SERVER) ? "This file is no longer stored." : "This older file was kept only in the browser it was uploaded from. Ask for it to be uploaded again." }); return; }
       if (mime.startsWith("text/")) { const text = await blob.text(); if (!cancelled) setFile({ kind: "blocks", blocks: blocksFromText(text, document.name), text }); return; }
       url = URL.createObjectURL(blob);
       setFile({ kind: "file", url, mime, name, blob });

@@ -30,9 +30,10 @@ from sqlalchemy import func, literal, or_, select
 from janus_api.auth.service import Actor
 from janus_api.core.deps import Db
 from janus_api.core.errors import ApiError
-from janus_api.hr import payroll, schemas
+from janus_api.hr import payroll, runs, schemas
 from janus_api.hr.models import HrRecord
 from janus_api.hr.rules import ALL, RULES, Rule
+from janus_api.state import overview as state
 
 FULL = "hr:manage"
 READ_ALL = "hr:read"
@@ -41,6 +42,8 @@ PENDING = ("pending", "needs_clarification")
 # What a leave request asked for; an approver decides on it but cannot change it.
 LEAVE_FACTS = ("employeeId", "employeeName", "type", "from", "to", "days", "reason", "createdAt")
 PAY_FIELDS = ("salaryMonthly", "salaryHistory")
+# The person's own tax and bank details: theirs and HR's, like their pay.
+PRIVATE_FIELDS = ("pan", "uan", "bankName", "bankAccountLast4", "taxRegime")
 RUN_TOTALS = ("gross", "deductions", "net", "deltaPercent", "issueCount", "employeeCount")
 COMPANY = "company"
 
@@ -62,6 +65,12 @@ SCOPES: dict[str, str] = {
     "acknowledgement": "personal",
     "exit": "personal",
     "career": "personal",
+    "asset_request": "personal",
+    "training": "personal",
+    "shift_swap": "personal",
+    # About one employee, and only theirs and HR's: their manager does not see it.
+    "loan": "private",
+    "tax_declaration": "private",
     # HR's own work.
     "candidate": "hr",
     "candidate_detail": "hr",
@@ -73,8 +82,11 @@ SCOPES: dict[str, str] = {
     "audit": "hr",
     "import": "hr",
     "filing": "hr",
+    "exit_interview": "hr",
     # Company-wide HR settings: departments, roles, holidays, policies, leave rules.
     "config": "company",
+    "training_program": "company",
+    "roster": "company",
     "payroll_run": "run",
 }
 # Personal kinds a person or their manager may write in this slice; the others are HR's for now.
@@ -175,11 +187,14 @@ def _out(row: HrRecord, *, pay: bool, own: bool = False) -> schemas.RecordOut:
             _hide(data, path)
     if row.kind == "employee" and not pay:
         data["salaryMonthly"] = 0
-        data.pop("salaryHistory", None)
+        for name in ("salaryHistory", *PRIVATE_FIELDS):
+            data.pop(name, None)
     if row.kind == "payroll_run" and not pay:
         for total in RUN_TOTALS:
             if total in data:
                 data[total] = 0
+        for name in runs.PRIVATE:
+            data.pop(name, None)
     return schemas.RecordOut.model_validate(
         {"kind": row.kind, "key": row.key, "version": row.version, "data": data}
     )
@@ -197,6 +212,19 @@ async def _me(db: Db, actor: Actor) -> str | None:
         .limit(1)
     )
     return key
+
+
+def manages(actor: Actor) -> bool:
+    return _has(actor, FULL)
+
+
+async def my_key(db: Db, actor: Actor) -> str | None:
+    """This person's own employee record, found by their email."""
+    return await _me(db, actor)
+
+
+async def team_keys(db: Db, actor: Actor, me: str) -> set[str]:
+    return await _reports(db, actor, me)
 
 
 async def _reports(db: Db, actor: Actor, me: str | None) -> set[str]:
@@ -235,7 +263,7 @@ async def _subject_of(db: Db, tenant_id: int, kind: str, key: str, data: dict[st
 def _subject(kind: str, key: str, data: dict[str, Any]) -> str:
     if kind == "employee":
         return key
-    if SCOPES[kind] != "personal":
+    if SCOPES[kind] not in ("personal", "private"):
         return COMPANY
     subject = data.get("employeeId")
     if not isinstance(subject, str) or not subject:
@@ -257,6 +285,7 @@ _DIRECTORY_KINDS = [k for k, s in SCOPES.items() if s == "directory"]
 _OPEN_KINDS = [k for k, s in SCOPES.items() if s in ("directory", "company", "run")]
 _HR_KINDS = [k for k, s in SCOPES.items() if s == "hr"]
 _PERSONAL_KINDS = [k for k, s in SCOPES.items() if s == "personal"]
+_PRIVATE_KINDS = [k for k, s in SCOPES.items() if s == "private"]
 # Generous but finite: one page of every kind a normal company generates.
 _RECORD_LIMIT = 5000
 
@@ -285,6 +314,9 @@ async def list_records(db: Db, actor: Actor) -> schemas.RecordsOut:
                 or_(
                     HrRecord.kind.in_(_OPEN_KINDS),
                     HrRecord.kind.in_(_PERSONAL_KINDS) & personal_filter,
+                    HrRecord.kind.in_(_PRIVATE_KINDS) & (HrRecord.subject == (me or "")),
+                    # The file of a published company policy, for everyone who must read it.
+                    (HrRecord.kind == "document_extra") & (HrRecord.subject == COMPANY),
                 )
             )
             .order_by(HrRecord.id)
@@ -302,7 +334,12 @@ async def list_records(db: Db, actor: Actor) -> schemas.RecordsOut:
         elif scope == "hr":
             if read_all:
                 out[row.kind].append(_out(row, pay=pay))
-        elif read_all or row.subject == me or me in row.approvers or row.subject in reports:
+        elif (
+            read_all
+            or row.subject == me
+            or (row.kind == "document_extra" and row.subject == COMPANY)
+            or (scope == "personal" and (me in row.approvers or row.subject in reports))
+        ):
             out[row.kind].append(_out(row, pay=pay, own=row.subject == me))
     return schemas.RecordsOut(
         me=me,
@@ -336,6 +373,8 @@ async def save(
     if data.get("id", key) != key:
         raise ApiError("hr_key", "The record's id does not match its address.", 422)
     data["id"] = key
+    if kind == runs.KIND:
+        raise ApiError("payroll_steps", "Payroll moves by its own steps, not by saving it.", 403)
     existing = await db.scalar(
         select(HrRecord)
         .where(HrRecord.tenant_id == tenant_id, HrRecord.kind == kind, HrRecord.key == key)
@@ -364,7 +403,7 @@ async def save(
     ):
         raise ApiError("hr_claim_date", "Say which day the claim was submitted.", 422)
     if kind == "employee" and existing is not None and not _has(actor, FULL):
-        for field in PAY_FIELDS:
+        for field in (*PAY_FIELDS, *PRIVATE_FIELDS):
             if field in existing.data:
                 data[field] = existing.data[field]
     if existing is None:
@@ -409,6 +448,13 @@ def _merge(
     return {**old, "value": merged} if rule.in_value else merged
 
 
+def _unfilled(kind: str, held: dict[str, Any]) -> bool:
+    """A document HR asked the person for, which they have not sent yet."""
+    if kind == "document":
+        return held.get("status") == "missing"
+    return not held.get("fileKey") and not held.get("body")
+
+
 async def _check_personal(
     db: Db,
     actor: Actor,
@@ -428,7 +474,7 @@ async def _check_personal(
         raise ApiError("hr_forbidden", "A record cannot move to another person.", 403)
     status = _fields(rule, data).get("status")
     if existing is None:
-        allowed_values: dict[str, tuple[str, ...]] | None
+        allowed_values: dict[str, tuple[str | int | None, ...]] | None
         if owner == me:
             allowed_values = rule.asker_creates
         elif owner in reports:
@@ -439,7 +485,8 @@ async def _check_personal(
             raise ApiError("hr_forbidden", "Only HR can add this.", 403)
         for name, values in allowed_values.items():
             if _fields(rule, data).get(name) not in values:
-                raise ApiError("hr_status", f"A new record starts as {' or '.join(values)}.", 422)
+                starts = " or ".join(str(value) for value in values)
+                raise ApiError("hr_status", f"A new record's {name} starts as {starts}.", 422)
         if kind == "career":
             data = await _with_current_pay(db, actor, data, owner)
         return data
@@ -453,6 +500,8 @@ async def _check_personal(
             old_status not in rule.asker_while or status not in rule.asker_while
         ):
             allowed = ()
+        if rule.asker_fills and _unfilled(kind, _fields(rule, old)):
+            allowed = (*allowed, *rule.asker_fills)
         if not allowed:
             raise ApiError("hr_forbidden", "You cannot change this now; ask HR.", 403)
         return _merge(rule, old, data, allowed)
@@ -558,7 +607,12 @@ async def delete(db: Db, actor: Actor, kind: str, key: str) -> None:
         )
         if not (mine and waiting):
             raise ApiError("hr_forbidden", "Only HR can delete HR records.", 403)
+    if kind == runs.KIND:
+        raise ApiError("payroll_steps", "A month's payroll cannot be deleted.", 403)
     if row is not None:
+        from janus_api.hr import files
+
+        await files.delete_for(db, actor.session.tenant_id, kind, key)
         await db.delete(row)
         await db.flush()
 
@@ -590,7 +644,8 @@ async def seed(db: Db, actor: Actor, body: schemas.BatchIn) -> schemas.RecordsOu
     # Records that hang off another (receipts, document extras) go after it, to find its employee.
     ordered = sorted(body.records.items(), key=lambda pair: pair[0] in PARENT)
     for kind, items in ordered:
-        if kind not in SCOPES or (kind in present and kind != "config"):
+        # Payroll months are only ever made by running payroll here.
+        if kind not in SCOPES or kind == runs.KIND or (kind in present and kind != "config"):
             continue
         for item in items:
             key = item.get("id")
@@ -636,4 +691,84 @@ async def payroll_lines(db: Db, tenant_id: int, month: date) -> tuple[list[Paysl
 
 async def run_payroll(db: Db, tenant_id: int, month: date, user_id: int) -> list[PayslipLine]:
     """Runs the month once and keeps its payslips; asking again returns the same ones."""
-    return [payroll.line_of(row) for row in await payroll.run(db, tenant_id, month, user_id)]
+    return await runs.run_now(db, tenant_id, month, user_id)
+
+
+# ---- Equipment requests, for IT ------------------------------------------------------------
+
+WITH_IT = ("manager_approved", "it_processing", "issued")
+
+
+async def asset_requests(db: Db, tenant_id: int) -> list[schemas.AssetRequestOut]:
+    """The equipment requests HR or a manager approved, for IT to issue: newest first."""
+    rows = (
+        await db.scalars(
+            select(HrRecord)
+            .where(
+                HrRecord.tenant_id == tenant_id,
+                HrRecord.kind == "asset_request",
+                HrRecord.data["status"].astext.in_(WITH_IT),
+            )
+            .order_by(HrRecord.id.desc())
+            .limit(200)
+        )
+    ).all()
+    return [_request_out(row) for row in rows]
+
+
+def _request_out(row: HrRecord) -> schemas.AssetRequestOut:
+    return schemas.AssetRequestOut(
+        id=row.key,
+        employeeName=str(row.data.get("employeeName") or row.subject),
+        category=str(row.data.get("category") or "other"),
+        reason=str(row.data.get("reason") or ""),
+        urgency=str(row.data.get("urgency") or "normal"),
+        status=str(row.data.get("status")),
+        requestedAt=str(row.data.get("requestedAt") or ""),
+    )
+
+
+async def move_asset_request(
+    db: Db, actor: Actor, key: str, status: str
+) -> schemas.AssetRequestOut:
+    row = await db.scalar(
+        select(HrRecord)
+        .where(
+            HrRecord.tenant_id == actor.session.tenant_id,
+            HrRecord.kind == "asset_request",
+            HrRecord.key == key,
+        )
+        .with_for_update()
+    )
+    if row is None or row.data.get("status") not in WITH_IT:
+        raise ApiError("not_found", "This request is not with IT.", 404)
+    if WITH_IT.index(status) <= WITH_IT.index(str(row.data["status"])):
+        raise ApiError("request_moved", "This request has moved on. See it again.", 409)
+    row.data = {**row.data, "status": status}
+    row.version += 1
+    row.updated_by = actor.user.id
+    row.updated_at = datetime.now(UTC)
+    await db.flush()
+    return _request_out(row)
+
+
+async def my_assets(db: Db, actor: Actor) -> list[schemas.MyAssetOut]:
+    """The equipment IT's register says is with this person, matched by their name on record."""
+    tenant_id = actor.session.tenant_id
+    name = await db.scalar(
+        select(HrRecord.data["name"].astext).where(
+            HrRecord.tenant_id == tenant_id,
+            HrRecord.kind == "employee",
+            HrRecord.key == (await _me(db, actor) or ""),
+        )
+    )
+    names = {value for value in (name, actor.user.name) if value}
+    return [
+        schemas.MyAssetOut(
+            id=str(item.get("id")),
+            name=str(item.get("name") or ""),
+            category=str(item.get("kind") or ""),
+            serial=str(item.get("serial") or ""),
+        )
+        for item in await state.assets_with(db, tenant_id, names)
+    ]

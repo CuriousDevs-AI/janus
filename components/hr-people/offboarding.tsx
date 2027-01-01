@@ -10,9 +10,16 @@ import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { exitChecklist, lifecycleEvent, lifecycleId, useHrLifecycleStore, type HrClearanceOwner, type HrExitRecord } from "@/lib/stores/hr-lifecycle-store";
 import { actorDisplayName, canManageHr } from "@/lib/hr/people-access";
 import { downloadHrCsv, HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
-import type { HrDemoRole } from "@/lib/types";
+import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
+import { whenSaved } from "@/lib/stores/hr-server-sync";
+import { leaveBalance, limitedTypes } from "@/lib/hr/leave";
+import { downloadHrFile, payslipMonth } from "@/lib/hr/payroll";
+import { useSettlement } from "@/lib/hr/payroll-api";
+import type { HrDemoRole, HrEmployee } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
 
+const DAY = 86400000;
+const at = (day: string) => new Date(`${day}T12:00:00`).getTime();
 const ownerLabels: Record<HrClearanceOwner, string> = { manager: "Manager", hr: "HR", finance: "Finance", it: "IT", operations: "Operations", employee: "Employee" };
 const dateTime = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 
@@ -77,7 +84,7 @@ function ExitDetail({ exit, role, actorName, manager, onTask, onFinish, onCancel
       </li>; })}</ul>
       {manager && !closed && <div className="flex flex-wrap justify-end gap-2"><Button variant="outline" onClick={onCancel}>Cancel exit</Button><Button onClick={onFinish} disabled={!allDone}>{allDone ? "Complete exit and archive" : "Finish all tasks to complete"}</Button></div>}
       {manager && !closed && employee && <FnfSettlement employee={employee} exit={exit} />}
-      {manager && !closed && <ExitInterviewPanel exitId={exit.id} onSave={() => toast.success("Exit interview saved")} />}
+      {manager && <ExitInterviewPanel exitId={exit.id} />}
       <div><h3 className="mb-2 text-sm font-semibold">Activity</h3><ol className="divide-y divide-border border border-border text-sm">{exit.events.map((event) => <li key={event.id} className="px-4 py-2"><p>{event.text}</p><p className="text-xs text-muted-foreground">{event.actor} · {dateTime(event.at)}</p></li>)}{!exit.events.length && <li className="px-4 py-3 text-xs text-muted-foreground">No activity yet.</li>}</ol><p className="mt-2 text-[11px] text-muted-foreground">Acting as {actorName}.</p></div>
     </div>
   </HrPanel>;
@@ -106,104 +113,76 @@ function StartExitDialog({ onClose, onStart, actorName }: { onClose: () => void;
   </HrModal>;
 }
 
-function FnfSettlement({ employee, exit }: { employee: { id: string; name: string; salaryMonthly: number; joiningDate: string; title: string; department: string }; exit: HrExitRecord }) {
-  const today = hrToday();
-  const daily = Math.round(employee.salaryMonthly / 30);
+const NOTICE_DAYS = 30;
+
+function FnfSettlement({ employee, exit }: { employee: HrEmployee; exit: HrExitRecord }) {
+  const { leaveRequests } = useHrPeopleStore();
+  const { settings, leaveAdjustments } = useHrOperationsStore();
   const lwd = exit.lastWorkingDay;
-  const lwdDate = new Date(`${lwd}T12:00:00`);
-  const daysWorked = lwdDate.getDate();
-  const pendingSalary = daily * daysWorked;
+  const { data: pay, error, loading } = useSettlement(employee.id, lwd);
+  const balances = limitedTypes(settings).map((type) => ({ type, left: Math.max(0, leaveBalance(leaveRequests, employee.id, type.id, settings, lwd, undefined, leaveAdjustments, employee.joiningDate).remaining) }));
+  const earned = balances.filter(({ type }) => /earned|privilege|annual/i.test(`${type.id} ${type.name}`)).reduce((sum, item) => sum + item.left, 0);
+  const [encash, setEncash] = React.useState<string | null>(null);
+  const [notice, setNotice] = React.useState(String(NOTICE_DAYS));
+  const [bonus, setBonus] = React.useState("0");
 
-  const leaveBalance = 12;
-  const leaveEncashment = leaveBalance * daily;
+  const line = pay && !pay.paidInPayroll ? pay.line : null;
+  const encashDays = Math.max(0, Number(encash ?? earned) || 0);
+  const leaveEncashment = Math.round((employee.salaryMonthly * encashDays) / 30);
+  const tenureYears = (at(lwd) - at(employee.joiningDate)) / (365.25 * DAY);
+  const gratuity = tenureYears >= 5 ? Math.round((15 / 26) * (employee.salaryMonthly / 2) * Math.round(tenureYears)) : 0;
+  const served = Math.max(0, Math.round((at(lwd) - at(exit.requestedAt.slice(0, 10))) / DAY));
+  const noticeShort = Math.max(0, (Number(notice) || 0) - served);
+  const noticeRecovery = Math.round((employee.salaryMonthly * noticeShort) / 30);
 
-  const joiningDate = new Date(`${employee.joiningDate}T12:00:00`);
-  const tenureMs = lwdDate.getTime() - joiningDate.getTime();
-  const tenureYears = tenureMs / (365.25 * 86400000);
-  const gratuity = tenureYears >= 5 ? Math.round((15 / 26) * employee.salaryMonthly * Math.floor(tenureYears)) : 0;
+  const payable: [string, number][] = [
+    ...(line ? [[`Salary for ${line.paidDays} of ${line.totalDays} days${line.unpaidDays ? ` (${line.unpaidDays} without pay)` : ""}`, line.gross] as [string, number]] : []),
+    [`Leave encashment (${encashDays} days)`, leaveEncashment],
+    ...(Number(bonus) > 0 ? [["Bonus", Number(bonus)] as [string, number]] : []),
+    ...(gratuity ? [[`Gratuity (${Math.round(tenureYears)} years)`, gratuity] as [string, number]] : []),
+    ...(pay?.claimsApproved ? [["Approved expense claims", pay.claimsApproved] as [string, number]] : []),
+  ];
+  const deductions: [string, number][] = [
+    ...(line ? ([["Provident fund", line.pf], ["ESI", line.esi], ["Professional tax", line.pt], ["TDS on salary", line.tds ?? 0]] as [string, number][]).filter(([, amount]) => amount > 0) : []),
+    [noticeShort ? `Notice period (${noticeShort} days short)` : "Notice period", noticeRecovery],
+    ...(pay?.loanOutstanding ? [["Loans still owed", pay.loanOutstanding] as [string, number]] : []),
+  ];
+  const sum = (rows: [string, number][]) => rows.reduce((total, [, amount]) => total + amount, 0);
+  const net = sum(payable) - sum(deductions);
+  const notes = [
+    pay?.paidInPayroll ? `Salary for ${payslipMonth(pay.month)} is already in a locked payroll, so it is not counted again here.` : pay ? `Salary is what payroll works out for ${payslipMonth(pay.month)} up to the last working day. If you lock that month's payroll it pays the salary, claims and loan instalment, and they leave this statement.` : "",
+    "TDS on leave encashment, gratuity and bonus is not worked out here. Check it with your accountant.",
+    line && line.tds === null ? "Old tax regime: TDS on the salary is left to your accountant too." : "",
+  ].filter(Boolean);
 
-  const noticeDays = 30;
-  const daysUntilLwd = Math.ceil((lwdDate.getTime() - new Date(`${today}T12:00:00`).getTime()) / 86400000);
-  const noticeShortfall = Math.max(0, noticeDays - Math.max(0, daysUntilLwd));
-  const noticeRecovery = noticeShortfall * daily;
-
-  const bonusProration = Math.round((employee.salaryMonthly * (lwdDate.getMonth() >= 3 ? lwdDate.getMonth() - 3 : lwdDate.getMonth() + 9)) / 12);
-  const loanOutstanding = 0;
-
-  const payable = pendingSalary + leaveEncashment + gratuity + bonusProration;
-  const deductions = noticeRecovery + loanOutstanding;
-  const netFnf = payable - deductions;
-
-  function downloadFnf() {
-    const lines = [
-      `FULL & FINAL SETTLEMENT STATEMENT`,
-      `${"=".repeat(50)}`,
-      `Employee: ${employee.name} (${employee.id.toUpperCase()})`,
-      `Designation: ${employee.title} · ${employee.department}`,
-      `Date of joining: ${hrDate(employee.joiningDate)}`,
-      `Last working day: ${hrDate(lwd)}`,
-      `Tenure: ${tenureYears.toFixed(1)} years`,
-      ``,
-      `PAYABLE`,
-      `  Pending salary (${daysWorked} days)      ${hrMoney(pendingSalary)}`,
-      `  Leave encashment (${leaveBalance} days)   ${hrMoney(leaveEncashment)}`,
-      `  Bonus proration                       ${hrMoney(bonusProration)}`,
-      gratuity > 0 ? `  Gratuity (${Math.floor(tenureYears)} years)             ${hrMoney(gratuity)}` : null,
-      `  ────────────────────────────`,
-      `  Total payable                         ${hrMoney(payable)}`,
-      ``,
-      `DEDUCTIONS`,
-      noticeRecovery > 0 ? `  Notice period recovery (${noticeShortfall} days)  ${hrMoney(noticeRecovery)}` : `  Notice period recovery                ₹0`,
-      loanOutstanding > 0 ? `  Loan outstanding                      ${hrMoney(loanOutstanding)}` : null,
-      `  ────────────────────────────`,
-      `  Total deductions                      ${hrMoney(deductions)}`,
-      ``,
-      `${"=".repeat(50)}`,
-      `  NET F&F AMOUNT                        ${hrMoney(netFnf)}`,
-      `${"=".repeat(50)}`,
-      ``,
-      `Generated on ${hrDate(today)} · This is a provisional computation.`,
-    ].filter(Boolean).join("\n");
-    const blob = new Blob([lines], { type: "text/plain" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `fnf-${employee.id}-${lwd}.txt`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+  function download() {
+    const row = ([label, amount]: [string, number]) => `  ${label.padEnd(44)}${hrMoney(amount)}`;
+    downloadHrFile(`fnf-${employee.id}-${lwd}.txt`, [
+      "FULL & FINAL SETTLEMENT STATEMENT", "", `Employee: ${employee.name} (${employee.id.toUpperCase()})`, `Designation: ${employee.title} · ${employee.department}`, `Date of joining: ${hrDate(employee.joiningDate)}`, `Last working day: ${hrDate(lwd)}`, `Service: ${tenureYears.toFixed(1)} years`, "",
+      "PAYABLE", ...payable.map(row), row(["Total payable", sum(payable)]), "", "DEDUCTIONS", ...deductions.map(row), row(["Total deductions", sum(deductions)]), "", row([net < 0 ? "TO RECOVER FROM THE EMPLOYEE" : "NET SETTLEMENT", Math.abs(net)]), "", ...notes, "", `Generated on ${hrDate(hrToday())}. Provisional until your company approves it.`,
+    ].join("\n"));
     toast.success("F&F statement downloaded");
   }
 
+  const box = (title: string, rows: [string, number][], total: string) => <div className="border border-border">
+    <div className="bg-surface-2 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title}</div>
+    <div className="divide-y divide-border">{rows.map(([label, amount]) => <FnfRow key={label} label={label} amount={amount} />)}<div className="flex items-center justify-between bg-surface-2 px-4 py-2 text-sm font-semibold"><span>{total}</span><span>{hrMoney(sum(rows))}</span></div></div>
+  </div>;
   return <div className="space-y-3">
     <h3 className="text-sm font-semibold">Full & Final Settlement</h3>
-    <p className="text-xs text-muted-foreground">Provisional computation based on current salary and standard assumptions. Actual amounts may vary after payroll reconciliation.</p>
-    <div className="grid gap-4 lg:grid-cols-2">
-      <div className="border border-border">
-        <div className="bg-surface-2 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Payable</div>
-        <div className="divide-y divide-border">
-          <FnfRow label={`Pending salary (${daysWorked} days in month)`} amount={pendingSalary} />
-          <FnfRow label={`Leave encashment (${leaveBalance} days unused)`} amount={leaveEncashment} />
-          <FnfRow label="Bonus proration" amount={bonusProration} />
-          {gratuity > 0 && <FnfRow label={`Gratuity (${Math.floor(tenureYears)} years, ≥5yr eligible)`} amount={gratuity} />}
-          <div className="flex items-center justify-between bg-surface-2 px-4 py-2 text-sm font-semibold"><span>Total payable</span><span>{hrMoney(payable)}</span></div>
-        </div>
-      </div>
-      <div className="border border-border">
-        <div className="bg-surface-2 px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Deductions</div>
-        <div className="divide-y divide-border">
-          <FnfRow label={noticeShortfall > 0 ? `Notice period recovery (${noticeShortfall} days short)` : "Notice period recovery"} amount={noticeRecovery} />
-          {loanOutstanding > 0 && <FnfRow label="Loan outstanding" amount={loanOutstanding} />}
-          <div className="flex items-center justify-between bg-surface-2 px-4 py-2 text-sm font-semibold"><span>Total deductions</span><span>{hrMoney(deductions)}</span></div>
-        </div>
-      </div>
+    <p className="text-xs text-muted-foreground">Worked out from payroll, attendance, leave, loans and claims as they stand now.</p>
+    <div className="grid gap-4 sm:grid-cols-3">
+      <HrField label="Leave days to encash"><Input type="number" min={0} max={365} step={0.5} className="rounded-none" value={encash ?? String(earned)} onChange={(event) => setEncash(event.target.value)} /></HrField>
+      <HrField label="Notice period (days)"><Input type="number" min={0} max={365} className="rounded-none" value={notice} onChange={(event) => setNotice(event.target.value)} /></HrField>
+      <HrField label="Bonus to pay (₹)"><Input type="number" min={0} className="rounded-none" value={bonus} onChange={(event) => setBonus(event.target.value)} /></HrField>
     </div>
-    <div className="flex items-center justify-between border-2 border-accent bg-accent-muted px-4 py-3">
-      <span className="text-sm font-semibold">Net F&F Amount</span>
-      <span className="text-lg font-bold">{hrMoney(netFnf)}</span>
-    </div>
-    <div className="flex items-center justify-between">
-      <p className="text-[11px] text-muted-foreground">Tenure: {tenureYears.toFixed(1)} years · Daily rate: {hrMoney(daily)}{gratuity === 0 && tenureYears < 5 ? " · Gratuity not applicable (< 5 years)" : ""}</p>
-      <Button size="sm" variant="outline" onClick={downloadFnf}><Download className="mr-1 size-3.5" />Download F&F statement</Button>
-    </div>
+    <p className="text-xs text-muted-foreground">Leave left on the last working day: {balances.map(({ type, left }) => `${type.name} ${left}`).join(" · ") || "none"}. {served} days from the resignation to the last working day.</p>
+    {loading ? <p role="status" className="text-sm text-muted-foreground">Working out the final month…</p> : error || !pay ? <p role="alert" className="text-sm text-danger">{error || "The final month could not be worked out."}</p> : <>
+      <div className="grid gap-4 lg:grid-cols-2">{box("Payable", payable, "Total payable")}{box("Deductions", deductions, "Total deductions")}</div>
+      <div className="flex items-center justify-between border-2 border-accent bg-accent-muted px-4 py-3"><span className="text-sm font-semibold">{net < 0 ? "To recover from the employee" : "Net F&F Amount"}</span><span className="text-lg font-bold">{hrMoney(Math.abs(net))}</span></div>
+      <ul className="space-y-1 text-xs text-muted-foreground">{notes.map((text) => <li key={text}>{text}</li>)}<li>{tenureYears >= 5 ? "Gratuity is 15 days of basic pay (half the salary) for each year of service, on 26 working days a month." : "Gratuity starts after 5 years of service."}</li></ul>
+      <div className="flex justify-end"><Button size="sm" variant="outline" onClick={download}><Download className="mr-1 size-3.5" />Download F&F statement</Button></div>
+    </>}
   </div>;
 }
 
@@ -213,28 +192,25 @@ function FnfRow({ label, amount }: { label: string; amount: number }) {
 
 const exitReasons = ["Better opportunity", "Compensation", "Work-life balance", "Management", "Relocation", "Personal reasons", "Career growth", "Higher education", "Health", "Other"] as const;
 
-const exitInterviewStore = new Map<string, ExitInterviewData>();
-
-function ExitInterviewPanel({ exitId, onSave }: { exitId: string; onSave: () => void }) {
-  const existing = exitInterviewStore.get(exitId);
+function ExitInterviewPanel({ exitId }: { exitId: string }) {
+  const existing = useHrLifecycleStore((state) => state.exitInterviews[exitId]);
+  const setExitInterview = useHrLifecycleStore((state) => state.setExitInterview);
   const [reason, setReason] = React.useState(existing?.reason ?? "");
   const [enjoyed, setEnjoyed] = React.useState(existing?.enjoyed ?? "");
   const [improve, setImprove] = React.useState(existing?.improve ?? "");
   const [wouldReturn, setWouldReturn] = React.useState<"yes" | "no" | "maybe">(existing?.wouldReturn ?? "maybe");
   const [rating, setRating] = React.useState(existing?.rating ?? 3);
   const [feedback, setFeedback] = React.useState(existing?.feedback ?? "");
-  const [saved, setSaved] = React.useState(Boolean(existing));
+  const saved = Boolean(existing);
 
   function save() {
-    const data: ExitInterviewData = { reason, enjoyed: enjoyed.trim(), improve: improve.trim(), wouldReturn, rating, feedback: feedback.trim(), savedAt: new Date().toISOString() };
-    exitInterviewStore.set(exitId, data);
-    onSave();
-    setSaved(true);
+    setExitInterview(exitId, { reason, enjoyed: enjoyed.trim(), improve: improve.trim(), wouldReturn, rating, feedback: feedback.trim(), savedAt: new Date().toISOString() });
+    void whenSaved("exit_interview", exitId, () => toast.success("Exit interview saved"));
   }
 
   return <div className="space-y-3">
     <h3 className="text-sm font-semibold">Exit Interview</h3>
-    <p className="text-xs text-muted-foreground">{saved ? "Responses saved. These help retention analytics." : "Capture feedback before the employee leaves."}</p>
+    <p className="text-xs text-muted-foreground">{saved ? "Saved. Only HR can read these answers." : "Capture feedback before the employee leaves."}</p>
     <div className="grid gap-4 border border-border p-4">
       <HrField label="Primary reason for leaving">
         <select className={hrInputClass} value={reason} disabled={saved} onChange={(e) => setReason(e.target.value)}>
@@ -265,5 +241,3 @@ function ExitInterviewPanel({ exitId, onSave }: { exitId: string; onSave: () => 
     </div>
   </div>;
 }
-
-interface ExitInterviewData { reason: string; enjoyed: string; improve: string; wouldReturn: "yes" | "no" | "maybe"; rating: number; feedback: string; savedAt: string }

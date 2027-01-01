@@ -306,6 +306,14 @@ HR_RECORDS = {
     "candidate_detail": "the candidate record",
     "payroll_issue": "a payroll issue",
 }
+PAYROLL_STEPS = {
+    "start": "Started the payroll for {}",
+    "submit": "Sent the payroll for {} for approval",
+    "return": "Sent the payroll for {} back to draft",
+    "approve": "Approved the payroll for {}",
+    "lock": "Locked the payroll for {} and published its payslips",
+    "reopen": "Opened the locked payroll for {} again",
+}
 SSO_PROVIDERS = {"google": "Google", "microsoft": "Microsoft", "okta": "Okta"}
 
 
@@ -319,6 +327,8 @@ def _said(row: AuditLog) -> str | None:
             step = str(d.get("step", ""))
             verb = HR_STEPS.get(step) or f"{step.replace('_', ' ').capitalize()}:"
             return f"{verb} {d['record']}"
+        case "hr.payroll_step" if d.get("step") in PAYROLL_STEPS:
+            return PAYROLL_STEPS[str(d["step"])].format(d.get("month", ""))
         case "hr.record_saved" | "hr.record_deleted" if d.get("person"):
             verb = "Changed" if row.action == "hr.record_saved" else "Deleted"
             thing = HR_RECORDS.get(str(d.get("kind", "")), "an HR record")

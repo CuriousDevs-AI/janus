@@ -47,11 +47,12 @@ export function HrRecruitmentView({ role, actorId }: { role: HrDemoRole; actorId
 }
 
 function CandidateDialog({ candidate, role, manager, actorName, onClose }: { candidate: HrCandidate; role: HrDemoRole; manager: boolean; actorName: string; onClose: () => void }) {
-  const { updateCandidate, convertCandidate, updateEmployee } = useHrPeopleStore();
+  const { updateCandidate, convertCandidate } = useHrPeopleStore();
   const stored = useHrLifecycleStore((state) => state.candidateDetails[candidate.id]);
   const { setCandidateDetail, addCandidateEvent, addCandidateNote } = useHrLifecycleStore();
   const detail: HrCandidateDetail = stored ?? blankCandidateDetail();
-  const showSalary = salaryVisible(role);
+  // Whoever writes the offer sees what it says.
+  const showSalary = manager || salaryVisible(role);
   const [note, setNote] = React.useState("");
   const [offer, setOffer] = React.useState({ salaryMonthly: detail.offer.salaryMonthly ? String(detail.offer.salaryMonthly) : "", joiningDate: detail.offer.joiningDate, location: detail.offer.location });
   const [error, setError] = React.useState("");
@@ -97,11 +98,10 @@ function CandidateDialog({ candidate, role, manager, actorName, onClose }: { can
     log(`Offer reopened as draft v${detail.offer.version + 1}.`);
   }
   function onboard() {
-    const employeeId = convertCandidate(candidate.id);
+    const employeeId = convertCandidate(candidate.id, { ...detail.offer, joiningDate: detail.offer.joiningDate || hrToday() });
     if (!employeeId) { toast.error("This candidate already has an employee record or the email matches an existing employee."); return; }
-    updateEmployee(employeeId, { salaryMonthly: detail.offer.salaryMonthly, joiningDate: detail.offer.joiningDate || hrToday(), location: detail.offer.location, branch: detail.offer.location });
     log("Employee record created and onboarding opened.");
-    toast.success("Employee record created. Onboarding checklist is open.");
+    toast.success("Employee record created. Onboarding checklist is open. Choose their manager in Employees.");
   }
 
   return <HrModal open onOpenChange={(value) => !value && onClose()} title={candidate.name} description={`${candidate.role} · ${candidate.department} · ${stageLabels[candidate.stage]}`}>

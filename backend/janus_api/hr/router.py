@@ -1,12 +1,25 @@
+from datetime import date
 from typing import Annotated
+from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Path, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Form,
+    Path,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 
 from janus_api.audit.service import record, record_coalesced
+from janus_api.auth.service import Actor
 from janus_api.core.db import session_factory
-from janus_api.core.deps import CurrentActor, Db, request_ip, same_session
+from janus_api.core.deps import CurrentActor, Db, request_ip, require, same_session
 from janus_api.core.tenancy import set_context
-from janus_api.hr import schemas, service
+from janus_api.hr import files, runs, schemas, service
 from janus_api.team import service as team
 
 router = APIRouter(prefix="/v1/hr", tags=["HR"])
@@ -100,5 +113,140 @@ async def seed(
         tenant_id=actor.session.tenant_id,
         ip=request_ip(request),
         details={"kinds": ",".join(sorted(body.records))},
+    )
+    return result
+
+
+# ---- Payroll: the steps of a month, and each person's own payslips -------------------------
+
+Manage = Annotated[Actor, Depends(require("hr:manage"))]
+Month = Annotated[str, Path(pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$")]
+
+
+@router.get("/payroll/{month}", response_model=schemas.PayrollMonthOut, dependencies=SAME_SESSION)
+async def payroll_month(month: Month, actor: Manage, db: Db) -> schemas.PayrollMonthOut:
+    return await runs.view(db, actor, runs.month_of(month))
+
+
+@router.post(
+    "/payroll/{month}/{action}",
+    response_model=schemas.PayrollMonthOut,
+    dependencies=SAME_SESSION,
+)
+async def payroll_step(
+    month: Month,
+    action: schemas.PayrollAction,
+    body: schemas.PayrollStepIn,
+    actor: Manage,
+    db: Db,
+    request: Request,
+) -> schemas.PayrollMonthOut:
+    result = await runs.step(db, actor, runs.month_of(month), action, body.reason)
+    record(
+        db,
+        "hr.payroll_step",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=request_ip(request),
+        details={"step": action, "month": month},
+    )
+    return result
+
+
+@router.get("/payslips", response_model=list[schemas.PayslipOut], dependencies=SAME_SESSION)
+async def payslips(actor: CurrentActor, db: Db) -> list[schemas.PayslipOut]:
+    """The signed-in person's own payslips: one for each locked month they were paid in."""
+    me = await service.my_key(db, actor)
+    return await runs.payslips(db, actor.session.tenant_id, me) if me else []
+
+
+@router.get("/settlement/{key}", response_model=schemas.SettlementOut, dependencies=SAME_SESSION)
+async def settlement(
+    key: Key, last_day: Annotated[date, Query()], actor: Manage, db: Db
+) -> schemas.SettlementOut:
+    return await runs.settlement(db, actor.session.tenant_id, key, last_day)
+
+
+# ---- Files ---------------------------------------------------------------------------------
+
+
+@router.post(
+    "/files/{kind}/{key}",
+    response_model=schemas.FileOut,
+    status_code=201,
+    dependencies=SAME_SESSION,
+)
+async def upload_file(
+    kind: files.FileKind,
+    key: Key,
+    file: UploadFile,
+    subject: Annotated[str, Form(min_length=1, max_length=80)],
+    actor: CurrentActor,
+    db: Db,
+    request: Request,
+) -> schemas.FileOut:
+    # Read one byte past the limit, so a larger file is refused without holding all of it.
+    data = await file.read(files.MAX_BYTES + 1)
+    row = await files.add(db, actor, kind, key, subject, file.filename or "file", data)
+    record(
+        db,
+        "hr.file_added",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=request_ip(request),
+        details={"kind": kind, "key": key},
+    )
+    return schemas.FileOut(key=row.file_key, name=row.name, mime=row.mime, size=row.size_bytes)
+
+
+INLINE = ("image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf")
+
+
+@router.get("/files/{file_key}", dependencies=SAME_SESSION)
+async def open_file(
+    file_key: Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")], actor: CurrentActor, db: Db
+) -> Response:
+    row, data = await files.open_file(db, actor, file_key)
+    inline = row.mime in INLINE
+    return Response(
+        content=data,
+        media_type=row.mime if inline else "application/octet-stream",
+        headers={
+            "Content-Disposition": f"{'inline' if inline else 'attachment'}; "
+            f"filename*=UTF-8''{quote(row.name)}",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+            "Cache-Control": "private, no-cache",
+        },
+    )
+
+
+# ---- Equipment: what each person has, and what IT is to issue ------------------------------
+
+IssuesEquipment = Annotated[Actor, Depends(require("it:manage"))]
+
+
+@router.get("/my-assets", response_model=list[schemas.MyAssetOut], dependencies=SAME_SESSION)
+async def my_assets(actor: CurrentActor, db: Db) -> list[schemas.MyAssetOut]:
+    return await service.my_assets(db, actor)
+
+
+@router.get("/asset-requests", response_model=list[schemas.AssetRequestOut])
+async def asset_requests(actor: IssuesEquipment, db: Db) -> list[schemas.AssetRequestOut]:
+    return await service.asset_requests(db, actor.session.tenant_id)
+
+
+@router.post("/asset-requests/{key}", response_model=schemas.AssetRequestOut)
+async def move_asset_request(
+    key: Key, body: schemas.AssetRequestMove, actor: IssuesEquipment, db: Db, request: Request
+) -> schemas.AssetRequestOut:
+    result = await service.move_asset_request(db, actor, key, body.status)
+    record(
+        db,
+        "hr.asset_request_moved",
+        user_id=actor.user.id,
+        tenant_id=actor.session.tenant_id,
+        ip=request_ip(request),
+        details={"step": body.status, "key": key},
     )
     return result

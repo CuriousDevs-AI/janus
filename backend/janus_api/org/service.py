@@ -273,6 +273,22 @@ async def create_invitation(
     return created
 
 
+async def someone_else_holds(
+    db: AsyncSession, tenant_id: int, user_id: int, permission: str
+) -> bool:
+    """Whether another active member holds this permission, so a second person can check a step."""
+    rows = await db.execute(
+        select(Membership, Role)
+        .join(Role, Role.id == Membership.role_id)
+        .where(
+            Membership.tenant_id == tenant_id,
+            Membership.status == "active",
+            Membership.user_id != user_id,
+        )
+    )
+    return any(permission in permissions_of(member, role) for member, role in rows)
+
+
 def holds_all(giver: Membership, giver_role: Role, wanted: Iterable[str]) -> bool:
     """Nobody hands out more than they hold: what they hold is their role's permissions and the
     access given to them on top (permissions_of), the same as their session; the Owner holds

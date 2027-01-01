@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrLifecycleStore } from "@/lib/stores/hr-lifecycle-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
-import { buildPayslip, monthlyPayroll, onPayroll } from "@/lib/hr/payroll";
+import { monthlyPayroll, onPayroll } from "@/lib/hr/payroll";
 import { HrEmpty, HrPanel, HrStats, HrTable, downloadHrCsv, hrCell, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
 import { formatDate } from "@/lib/format";
@@ -260,7 +260,7 @@ export function HrReportsView({ role }: { role: HrDemoRole }) {
         </HrPanel>
 
         <HrPanel title="Payroll run history" description="Recent months">
-          {payrollRuns.length ? <HrTable headings={["Month", "Status", "Payslips"]}>{payrollRuns.slice(0, 6).map((run) => { const key = run.id.replace(/^pay-/, ""); return <tr key={run.id}><td className={`${hrCell} font-medium`}>{formatDate(`${key}-01`, { month: "long", year: "numeric" })}</td><td className={hrCell}><Badge variant={run.status === "locked" ? "success" : run.status === "approved" ? "accent" : "warning"} className="rounded-none capitalize">{run.status}</Badge></td><td className={hrCell}>{staff.filter((e) => buildPayslip(e, key)).length}</td></tr>; })}</HrTable> : <HrEmpty>No payroll runs yet.</HrEmpty>}
+          {payrollRuns.length ? <HrTable headings={["Month", "Status", "Payslips"]}>{payrollRuns.slice(0, 6).map((run) => { const key = run.id.replace(/^pay-/, ""); return <tr key={run.id}><td className={`${hrCell} font-medium`}>{formatDate(`${key}-01`, { month: "long", year: "numeric" })}</td><td className={hrCell}><Badge variant={run.status === "locked" ? "success" : run.status === "approved" ? "accent" : "warning"} className="rounded-none capitalize">{run.status}</Badge></td><td className={hrCell}>{run.employeeCount}</td></tr>; })}</HrTable> : <HrEmpty>No payroll runs yet.</HrEmpty>}
         </HrPanel>
       </div>
     </>}

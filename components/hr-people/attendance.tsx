@@ -24,7 +24,7 @@ export function HrAttendanceView({ role, actorId }: { role: HrDemoRole; actorId:
   const { settings, regularisations, addRegularisation, decideRegularisation, log } = useHrOperationsStore();
   const today = hrToday();
   const dates = [...new Set([today, ...attendance.map((item) => item.date)])].sort().reverse();
-  const [date, setDate] = React.useState(attendance[0]?.date ?? today);
+  const [date, setDate] = React.useState(today);
   const [department, setDepartment] = React.useState("all");
   const [filter, setFilter] = React.useState("all");
   const [fixing, setFixing] = React.useState<{ date: string } | null>(null);
@@ -80,7 +80,7 @@ export function HrAttendanceView({ role, actorId }: { role: HrDemoRole; actorId:
     {editing && <AttendanceEditDialog record={editing === "new" ? undefined : editing} defaultDate={date} actorId={actorId} onClose={() => setEditing(null)} />}
     {fixing && actor && <RegulariseDialog employeeId={actor.id} date={fixing.date} onClose={() => setFixing(null)} onSubmit={(request) => { addRegularisation(request); log({ recordId: request.id, actorId, action: "regularisation_requested", reason: request.reason }); toast.success("Correction sent for approval"); setFixing(null); }} />}
     {rejecting && <RejectDialog onClose={() => setRejecting(null)} onSubmit={(reason) => { decideRegularisation(rejecting.id, { status: "rejected", decidedBy: actorId, decisionReason: reason }); log({ recordId: rejecting.id, actorId, action: "regularisation_rejected", reason }); toast.success("Correction rejected"); setRejecting(null); }} />}
-    <p className="text-[11px] text-muted-foreground">Acting as {actorName}. Punches are saved in this browser only. They are not on the server yet.</p>
+    <p className="text-[11px] text-muted-foreground">Acting as {actorName}. Check-ins are saved for the company, so HR and managers see them from any device.</p>
   </div>;
 }
 

@@ -232,6 +232,12 @@ export interface HrEmployee {
   salaryMonthly: number;
   /** Earlier pay, so old payslips stay correct after a revision. Each entry applies from the first month on or after `from`. */
   salaryHistory?: { from: string; salaryMonthly: number }[];
+  /** For payslips and the salary payout. Only the person and HR can read these. */
+  pan?: string;
+  uan?: string;
+  bankName?: string;
+  bankAccountLast4?: string;
+  taxRegime?: "new" | "old";
   onboardingPercent: number;
   documentsDue: number;
 }
@@ -321,6 +327,35 @@ export interface HrPayrollIssue {
   detail: string;
   status: "open" | "resolved" | "deferred";
   amountDelta: number;
+}
+
+export interface HrLoan {
+  id: ID; employeeId: ID; employeeName: string; type: "salary_advance" | "festival_advance" | "emergency_loan" | "personal_loan";
+  amount: number; reason: string; repaymentMonths: number; requestedAt: string;
+  status: "pending" | "approved" | "disbursed" | "repaying" | "closed" | "rejected";
+  approvedBy: string | null; approvedAt: string | null; rejectedReason?: string;
+  /** Payroll takes `monthlyEmi` from the month after approval, and adds it to `totalRepaid`. */
+  monthlyEmi: number; totalRepaid: number;
+}
+export interface HrAssetRequest {
+  id: ID; employeeId: ID; employeeName: string;
+  category: "laptop" | "phone" | "monitor" | "headset" | "id_card" | "access_card" | "other";
+  reason: string; urgency: "normal" | "urgent";
+  status: "requested" | "manager_approved" | "it_processing" | "issued" | "rejected";
+  requestedAt: string; approvedBy: string | null; approvedAt: string | null;
+}
+export interface HrTrainingProgram { id: ID; title: string; description: string; type: "mandatory" | "optional"; mode: "online" | "classroom"; durationHours: number; createdAt: string; dueAt: string | null }
+export interface HrTrainingAssignment { id: ID; programId: ID; employeeId: ID; status: "assigned" | "in_progress" | "completed"; assignedAt: string; completedAt: string | null }
+export interface HrShift { id: ID; name: string; start: string; end: string; grace: number; overtimeAfter: number; color: string }
+/** One person's shifts through the week, Monday first; null is a weekly off. The id is the employee's. */
+export interface HrRosterRow { id: ID; days: (ID | null)[] }
+export interface HrShiftSwap { id: ID; /** Who asks. */ employeeId: ID; fromName: string; toId: ID; toName: string; date: string; shiftFrom: string; shiftTo: string; status: "pending" | "approved" | "rejected"; requestedAt: string }
+/** What someone plans to claim against their tax for a year; the id is the year and the employee. */
+export interface HrTaxDeclaration {
+  id: ID; employeeId: ID; employeeName: string; year: number; regime: "old" | "new";
+  /** Declared rupees and proof files by section. */
+  amounts: Record<string, number>; proofs: Record<string, { key: string; name: string }>;
+  status: "draft" | "submitted" | "verified" | "rejected"; note?: string;
 }
 
 export interface HrPayrollRun {

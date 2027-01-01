@@ -18,9 +18,11 @@ import { Label } from "@/components/ui/label";
 import { useSession } from "@/components/auth/session-provider";
 import { usePeople } from "@/lib/hr/people-directory";
 import { completeITChange, decideITChange, requestITChange, syncITChanges } from "@/lib/it/it-records";
+import { categoryLabel } from "@/lib/hr/asset-requests";
+import { hrRequest } from "@/lib/stores/hr-server-sync";
 import { addDays } from "@/lib/stores/projects-store";
 import { ACCESS_LEVELS, ASSET_KINDS, ASSET_LOCATIONS, CUSTOM_FIELD_TYPES, HELPDESK_CATEGORIES, HELPDESK_PRIORITIES, ONBOARDING_ITEMS, TODAY, renewalSoon, useITStore, type CustomField, type ITChange, type Incident, type KbArticle, type SoftwareRequest, type ITVendorContract, type NetworkItem, type OnboardingChecklist, type ITPolicy, type Problem } from "@/lib/stores/it-store";
-import { formatMoney } from "@/lib/format";
+import { formatDate, formatMoney } from "@/lib/format";
 import { ownValue } from "@/lib/utils";
 
 /** People from the directory, with IT-offboarded people removed. */
@@ -574,20 +576,8 @@ function MonitoringView() {
   );
 }
 
-interface HrAssetRequest {
-  id: string;
-  employeeName: string;
-  category: string;
-  reason: string;
-  urgency: "normal" | "urgent";
-  status: "manager_approved" | "it_processing" | "issued";
-  approvedBy: string;
-  approvedAt: string;
-}
-
-function seedHrRequests(): HrAssetRequest[] {
-  return [];
-}
+/** What HR's asset requests ask of IT: only requests a manager approved, without the rest of HR. */
+interface AssetAsk { id: string; employeeName: string; category: string; reason: string; urgency: "normal" | "urgent"; status: "manager_approved" | "it_processing"; requestedAt: string }
 
 function AssetsView() {
   const people = useITPeople();
@@ -612,18 +602,16 @@ function AssetsView() {
   const term = find.trim().toLowerCase();
   const shown = assets.filter((a) => (show === "all" || a.status === show) && (!term || `${a.name} ${a.kind} ${a.serial} ${a.assignedTo ?? ""}`.toLowerCase().includes(term)));
 
-  const [hrRequests, setHrRequests] = React.useState(seedHrRequests);
-  const pendingFromHr = hrRequests.filter((r) => r.status === "manager_approved");
-  const processing = hrRequests.filter((r) => r.status === "it_processing");
-
-  function startProcessing(id: string) {
-    setHrRequests((prev) => prev.map((r) => r.id === id ? { ...r, status: "it_processing" } : r));
-    toast.success("Marked as processing");
-  }
-
-  function markIssued(id: string) {
-    setHrRequests((prev) => prev.map((r) => r.id === id ? { ...r, status: "issued" } : r));
-    toast.success("Asset issued to employee");
+  const [asked, setAsked] = React.useState<AssetAsk[]>([]);
+  React.useEffect(() => { void hrRequest<AssetAsk[]>("asset-requests").then(setAsked, () => setAsked([])); }, []);
+  async function moveAsk(id: string, status: "it_processing" | "issued") {
+    try {
+      await hrRequest(`asset-requests/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ status }) });
+      setAsked((now) => (status === "issued" ? now.filter((r) => r.id !== id) : now.map((r) => (r.id === id ? { ...r, status } : r))));
+      toast.success(status === "issued" ? "Marked as issued. Assign the asset below so it shows in their list." : "Marked as processing");
+    } catch (error) {
+      toast.error(message(error));
+    }
   }
 
   const submit = (e: React.FormEvent) => {
@@ -634,22 +622,22 @@ function AssetsView() {
 
   return (
     <>
-      {(pendingFromHr.length > 0 || processing.length > 0) && <Card>
+      {asked.length > 0 && <Card>
         <CardHeader><CardTitle className="text-base">Asset requests from HR</CardTitle></CardHeader>
         <CardContent className="grid gap-3 text-sm">
           <p className="text-xs text-muted-foreground">Requests approved by manager / HR. Process them here and mark as issued once the asset is handed over. Employees request assets in <Link href="/workspace/hr-people?view=assets" className="font-medium text-accent hover:underline">HR → My Assets & Requests</Link>.</p>
-          {[...pendingFromHr, ...processing].map((r) => (
+          {asked.map((r) => (
             <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3 last:border-0">
               <span>
-                <span className="font-medium">{r.employeeName}</span> · {r.category}
+                <span className="font-medium">{r.employeeName}</span> · {categoryLabel[r.category as keyof typeof categoryLabel] ?? r.category}
                 <span className="block text-xs text-muted-foreground">{r.reason}</span>
-                <span className="block text-xs text-muted-foreground">Approved by {r.approvedBy} on {r.approvedAt}</span>
+                <span className="block text-xs text-muted-foreground">Asked on {formatDate(r.requestedAt)}, approved by their manager or HR</span>
               </span>
               <span className="flex flex-wrap items-center gap-2">
                 <Badge variant={r.urgency === "urgent" ? "warning" : "neutral"}>{r.urgency}</Badge>
                 <Badge variant={r.status === "it_processing" ? "accent" : "info"}>{r.status === "it_processing" ? "Processing" : "Approved"}</Badge>
-                {r.status === "manager_approved" && <Button size="sm" variant="secondary" onClick={() => startProcessing(r.id)}>Start processing</Button>}
-                {r.status === "it_processing" && <Button size="sm" onClick={() => markIssued(r.id)}>Mark issued</Button>}
+                {r.status === "manager_approved" && <Button size="sm" variant="secondary" onClick={() => void moveAsk(r.id, "it_processing")}>Start processing</Button>}
+                {r.status === "it_processing" && <Button size="sm" onClick={() => void moveAsk(r.id, "issued")}>Mark issued</Button>}
               </span>
             </div>
           ))}

@@ -158,6 +158,7 @@ FILE_COLUMNS: dict[str, tuple[str, ...]] = {
     "crm_quote_esign": ("original_pdf_key", "signed_pdf_key"),
     "crm_quote_signatures": ("signature_key",),
     "call_recordings": ("storage_key",),
+    "hr_files": ("storage_key",),
 }
 # Public addresses that are unique across every company: a restored copy gets a new one.
 NEW_SLUG = {

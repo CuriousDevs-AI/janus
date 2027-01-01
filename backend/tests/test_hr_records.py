@@ -254,16 +254,13 @@ async def test_hr_only_records_settings_and_payroll_months(
     assert (
         await _save(client, owner.headers, "config", holidays["id"], holidays)
     ).status_code == 200
-    run = {
-        "id": "pay-2026-10",
-        "month": "2026-10",
-        "status": "locked",
-        "gross": 400000,
-        "net": 350000,
-    }
-    assert (
-        await _save(client, owner.headers, "payroll_run", "pay-2026-10", run)
-    ).status_code == 200
+    # Payroll moves by its own steps, never by saving its record: not even HR may.
+    run = {"id": "pay-2026-10", "month": "2026-10", "status": "locked"}
+    refused = await _save(client, owner.headers, "payroll_run", "pay-2026-10", run)
+    assert refused.status_code == 403
+    for step in ("start", "submit", "approve", "lock"):
+        moved = await client.post(f"/v1/hr/payroll/2026-10/{step}", headers=owner.headers, json={})
+        assert moved.status_code == 200, moved.text
 
     for headers in (asha, ravi):
         seen = (await client.get("/v1/hr/records", headers=headers)).json()["records"]
@@ -271,10 +268,11 @@ async def test_hr_only_records_settings_and_payroll_months(
         assert seen["config"][0]["data"]["value"][0]["name"] == "Diwali"
         month = seen["payroll_run"][0]["data"]
         assert month["status"] == "locked" and month["gross"] == 0 and month["net"] == 0
+        assert "steps" not in month and "digest" not in month
 
     full = (await client.get("/v1/hr/records", headers=owner.headers)).json()["records"]
     assert full["candidate"][0]["data"]["name"] == "New hire"
-    assert full["payroll_run"][0]["data"]["gross"] == 400000
+    assert full["payroll_run"][0]["data"]["gross"] == 396000  # as paid until November
 
     for kind, key, data in (
         ("candidate", "cand-2", {"id": "cand-2", "name": "Sneaky"}),

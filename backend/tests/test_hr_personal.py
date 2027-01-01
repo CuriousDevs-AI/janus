@@ -152,7 +152,7 @@ async def test_reviews_documents_and_onboarding_tasks_take_only_their_own_fields
     assert signed.json()["data"]["signatureStatus"] == "signed"
     assert signed.json()["data"]["name"] == "Offer letter"
     new_doc = await _save(client, asha, "document", "doc-2", {**doc, "id": "doc-2"})
-    assert new_doc.status_code == 403
+    assert new_doc.status_code == 422  # only HR sends a document for signature
 
     own_task = {"id": "onb-1", "employeeId": "emp-003", "ownerRole": "employee", "status": "todo"}
     boss_task = {"id": "onb-2", "employeeId": "emp-003", "ownerRole": "manager", "status": "todo"}

@@ -7,14 +7,15 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
+import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
+import { whenSaved } from "@/lib/stores/hr-server-sync";
 import { canManageHr } from "@/lib/hr/people-access";
-import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
-import type { HrDemoRole } from "@/lib/types";
+import { HrEmpty, HrField, HrModal, HrPanel, HrSample, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
+import type { HrDemoRole, HrTrainingAssignment, HrTrainingProgram } from "@/lib/types";
 
-interface TrainingProgram { id: string; title: string; description: string; type: "mandatory" | "optional"; mode: "online" | "classroom"; durationHours: number; createdAt: string; dueAt: string | null }
-interface TrainingAssignment { id: string; programId: string; employeeId: string; status: "assigned" | "in_progress" | "completed" | "overdue"; assignedAt: string; completedAt: string | null }
+type Shown = Omit<HrTrainingAssignment, "status"> & { status: HrTrainingAssignment["status"] | "overdue" };
 
-const defaultPrograms: TrainingProgram[] = [
+const defaultPrograms: HrTrainingProgram[] = [
   { id: "trn-001", title: "Workplace Safety & Compliance", description: "Annual workplace safety training covering fire safety, ergonomics and emergency procedures", type: "mandatory", mode: "online", durationHours: 2, createdAt: "2026-04-01", dueAt: "2027-03-31" },
   { id: "trn-002", title: "POSH Awareness Training", description: "Prevention of Sexual Harassment at Workplace — mandatory under the POSH Act, 2013", type: "mandatory", mode: "online", durationHours: 1.5, createdAt: "2026-04-01", dueAt: "2027-03-31" },
   { id: "trn-003", title: "Data Privacy & Information Security", description: "Handling sensitive data, password hygiene, phishing awareness and IT security policy", type: "mandatory", mode: "online", durationHours: 1, createdAt: "2026-07-01", dueAt: "2026-12-31" },
@@ -23,8 +24,8 @@ const defaultPrograms: TrainingProgram[] = [
   { id: "trn-006", title: "First Aid & Emergency Response", description: "Basic first aid, CPR awareness and emergency evacuation procedures", type: "optional", mode: "classroom", durationHours: 3, createdAt: "2026-06-01", dueAt: null },
 ];
 
-function seedAssignments(active: { id: string }[], today: string): TrainingAssignment[] {
-  const seed: TrainingAssignment[] = [];
+function seedAssignments(active: { id: string }[], today: string): Shown[] {
+  const seed: Shown[] = [];
   for (const p of defaultPrograms.filter((item) => item.type === "mandatory")) {
     for (let i = 0; i < active.length; i++) {
       const e = active[i];
@@ -40,9 +41,12 @@ export function HrTrainingView({ role, actorId }: { role: HrDemoRole; actorId: s
   const hr = canManageHr(role);
   const today = hrToday();
   const active = React.useMemo(() => employees.filter((e) => e.status !== "archived"), [employees]);
-  const [programs, setPrograms] = React.useState(defaultPrograms);
-  const [assignments, setAssignments] = React.useState<TrainingAssignment[]>(() => seedAssignments(active, today));
-  const [adding, setAdding] = React.useState(false);
+  const { trainingPrograms, trainings, put } = useHrOperationsStore();
+  const sample = !trainingPrograms.length;
+  const programs = sample ? defaultPrograms : trainingPrograms;
+  const dueOf = new Map(programs.map((item) => [item.id, item.dueAt]));
+  const assignments: Shown[] = sample ? seedAssignments(active, today) : trainings.map((item) => { const due = dueOf.get(item.programId); return item.status !== "completed" && due && due < today ? { ...item, status: "overdue" } : item; });
+  const [adding, setAdding] = React.useState<HrTrainingProgram | "new" | null>(null);
 
   const totalAssigned = assignments.length;
   const totalCompleted = assignments.filter((a) => a.status === "completed").length;
@@ -50,21 +54,23 @@ export function HrTrainingView({ role, actorId }: { role: HrDemoRole; actorId: s
   const overdue = assignments.filter((a) => a.status === "overdue").length;
   const myAssignments = assignments.filter((a) => a.employeeId === actorId);
 
-  function updateStatus(assignmentId: string, status: TrainingAssignment["status"]) {
-    setAssignments((prev) => prev.map((a) => a.id === assignmentId ? { ...a, status, completedAt: status === "completed" ? today : a.completedAt } : a));
-    toast.success(status === "completed" ? "Training marked as complete" : "Training started");
+  function updateStatus(assignmentId: string, status: HrTrainingAssignment["status"]) {
+    const saved = trainings.find((item) => item.id === assignmentId);
+    if (!saved) return;
+    put("trainings", { ...saved, status, completedAt: status === "completed" ? today : saved.completedAt });
+    void whenSaved("training", assignmentId, () => toast.success(status === "completed" ? "Training marked as complete" : "Training started"));
   }
 
-  function addProgram(program: TrainingProgram, assignTo: "all" | string) {
-    setPrograms((prev) => [...prev, program]);
+  function addProgram(program: HrTrainingProgram, assignTo: "all" | string) {
     const targets = assignTo === "all" ? active : active.filter((e) => e.department === assignTo);
-    const created: TrainingAssignment[] = targets.map((e) => ({ id: `ta-${program.id}-${e.id}`, programId: program.id, employeeId: e.id, status: "assigned" as const, assignedAt: today, completedAt: null }));
-    setAssignments((prev) => [...prev, ...created]);
-    toast.success(`${program.title} assigned to ${created.length} people`);
-    setAdding(false);
+    put("trainingPrograms", program);
+    for (const e of targets) put("trainings", { id: `ta-${program.id}-${e.id}`, programId: program.id, employeeId: e.id, status: "assigned", assignedAt: today, completedAt: null });
+    void whenSaved("training_program", program.id, () => toast.success(`${program.title} assigned to ${targets.length} ${targets.length === 1 ? "person" : "people"}`));
+    setAdding(null);
   }
 
   return <div className="space-y-5">
+    {sample && <HrSample>{hr ? "These programs and who completed them are made up. Use one of them, or add your own, and your real records replace them." : "These programs are made up, to show how the page looks. What HR assigns to you replaces them."}</HrSample>}
     <HrStats items={[
       { label: "Programs", value: programs.length, hint: `${programs.filter((p) => p.type === "mandatory").length} mandatory` },
       { label: "Total assignments", value: totalAssigned, hint: `Across ${active.length} employees` },
@@ -83,15 +89,15 @@ export function HrTrainingView({ role, actorId }: { role: HrDemoRole; actorId: s
           </div>
           <div className="flex items-center gap-2">
             <HrStatus status={a.status} />
-            {a.status === "assigned" && <Button size="sm" variant="outline" onClick={() => updateStatus(a.id, "in_progress")}>Start</Button>}
-            {a.status !== "completed" && <Button size="sm" onClick={() => updateStatus(a.id, "completed")}>Mark complete</Button>}
+            {!sample && a.status === "assigned" && <Button size="sm" variant="outline" onClick={() => updateStatus(a.id, "in_progress")}>Start</Button>}
+            {!sample && a.status !== "completed" && <Button size="sm" onClick={() => updateStatus(a.id, "completed")}>Mark complete</Button>}
           </div>
         </li>;
       })}</ul> : <HrEmpty>No training programs assigned to you yet.</HrEmpty>}
     </HrPanel>
 
-    {hr && <HrPanel title="Training programs" description="Manage training programs and track completion across the organization." actions={<Button size="sm" onClick={() => setAdding(true)}><Plus className="mr-1 size-3.5" />Add program</Button>}>
-      <HrTable headings={["Program", "Type", "Mode", "Duration", "Assigned", "Completed", "Rate", "Status"]}>{programs.map((p) => {
+    {hr && <HrPanel title="Training programs" description="Manage training programs and track completion across the organization." actions={<Button size="sm" onClick={() => setAdding("new")}><Plus className="mr-1 size-3.5" />Add program</Button>}>
+      <HrTable headings={["Program", "Type", "Mode", "Duration", "Assigned", "Completed", "Rate", "Status", ...(sample ? [""] : [])]}>{programs.map((p) => {
         const pa = assignments.filter((a) => a.programId === p.id);
         const pc = pa.filter((a) => a.status === "completed").length;
         const rate = pa.length ? Math.round((pc / pa.length) * 100) : 0;
@@ -105,6 +111,7 @@ export function HrTrainingView({ role, actorId }: { role: HrDemoRole; actorId: s
           <td className={hrCell}>{pc}</td>
           <td className={hrCell}>{rate}%</td>
           <td className={hrCell}><HrStatus status={status} /></td>
+          {sample && <td className={hrCell}><Button size="sm" variant="outline" onClick={() => setAdding(p)}>Use this</Button></td>}
         </tr>;
       })}</HrTable>
     </HrPanel>}
@@ -177,16 +184,16 @@ export function HrTrainingView({ role, actorId }: { role: HrDemoRole; actorId: s
       </HrPanel>;
     })()}
 
-    {adding && <AddProgramDialog departments={[...new Set(active.map((e) => e.department))].sort()} onClose={() => setAdding(false)} onAdd={addProgram} />}
+    {adding && <AddProgramDialog from={adding === "new" ? undefined : adding} departments={[...new Set(active.map((e) => e.department))].sort()} onClose={() => setAdding(null)} onAdd={addProgram} />}
   </div>;
 }
 
-function AddProgramDialog({ departments, onClose, onAdd }: { departments: string[]; onClose: () => void; onAdd: (program: TrainingProgram, assignTo: "all" | string) => void }) {
-  const [title, setTitle] = React.useState("");
-  const [description, setDescription] = React.useState("");
-  const [type, setType] = React.useState<"mandatory" | "optional">("mandatory");
-  const [mode, setMode] = React.useState<"online" | "classroom">("online");
-  const [hours, setHours] = React.useState("2");
+function AddProgramDialog({ from, departments, onClose, onAdd }: { from?: HrTrainingProgram; departments: string[]; onClose: () => void; onAdd: (program: HrTrainingProgram, assignTo: "all" | string) => void }) {
+  const [title, setTitle] = React.useState(from?.title ?? "");
+  const [description, setDescription] = React.useState(from?.description ?? "");
+  const [type, setType] = React.useState<"mandatory" | "optional">(from?.type ?? "mandatory");
+  const [mode, setMode] = React.useState<"online" | "classroom">(from?.mode ?? "online");
+  const [hours, setHours] = React.useState(String(from?.durationHours ?? 2));
   const [dueAt, setDueAt] = React.useState("");
   const [assignTo, setAssignTo] = React.useState<"all" | string>("all");
   const error = !title.trim() ? "Enter a program title." : !description.trim() ? "Describe the training." : Number(hours) <= 0 ? "Enter the duration." : "";

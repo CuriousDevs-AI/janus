@@ -67,6 +67,38 @@ class HrPayslip(Base):
     pt_paise: Mapped[int] = mapped_column(BigInteger)
     tds_paise: Mapped[int | None] = mapped_column(BigInteger)
     net_paise: Mapped[int] = mapped_column(BigInteger)
+    # Approved leave without pay and days marked absent, already taken off paid_days.
+    unpaid_days: Mapped[int] = mapped_column(Integer, server_default="0")
+    # Paid and taken with the salary, and neither pay nor a deduction the law makes: not in net.
+    claims_paise: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    loan_paise: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    uan: Mapped[str | None] = mapped_column(String(20))
+    # The bank's name and the account's last four digits.
+    bank: Mapped[str | None] = mapped_column(String(80))
     note: Mapped[str | None] = mapped_column(String(400))
     run_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HrFile(Base):
+    """A file uploaded in HR: a claim's receipt, a document or a tax proof. `subject` is the
+    employee it is about; the record it hangs off says who else may open it."""
+
+    __tablename__ = "hr_files"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "file_key", name="uq_hr_files_key"),
+        CheckConstraint("size_bytes > 0", name="ck_hr_files_size"),
+    )
+    tenant_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("tenants.id", ondelete="CASCADE"), index=True
+    )
+    file_key: Mapped[str] = mapped_column(String(40))
+    kind: Mapped[str] = mapped_column(String(24))
+    record_key: Mapped[str] = mapped_column(String(80))
+    subject: Mapped[str] = mapped_column(String(80))
+    name: Mapped[str] = mapped_column(String(255))
+    mime: Mapped[str] = mapped_column(String(120))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    storage_key: Mapped[str] = mapped_column(String(255))
+    uploaded_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

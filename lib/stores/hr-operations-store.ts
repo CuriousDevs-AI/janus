@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { scoped } from "@/lib/company/company";
 import { hrStorage } from "@/lib/stores/hr-browser";
 import { createJSONStorage, persist } from "zustand/middleware";
+import type { HrAssetRequest, HrLoan, HrRosterRow, HrShift, HrShiftSwap, HrTaxDeclaration, HrTrainingAssignment, HrTrainingProgram } from "@/lib/types";
 
 export interface HrOperationAudit { id: string; recordId: string; actorId: string; action: string; reason: string; at: string }
 /** One kind of leave HR offers. `days: null` means no yearly limit. `approval: "default"` follows the company chain. */
@@ -21,9 +22,14 @@ export interface HrRegularisation { id: string; employeeId: string; date: string
 export interface HrPolicyQuestion { id: string; employeeId: string; question: string; note: string; answerGiven: string | null; sources: string[]; gap: boolean; status: "open" | "answered"; createdAt: string; reply?: string; repliedBy?: string; repliedAt?: string }
 export interface HrLetterRequest { id: string; employeeId: string; type: string; purpose: string; addressedTo: string; note: string; status: "pending" | "completed" | "declined"; createdAt: string; decidedBy?: string; decidedAt?: string; reply?: string; documentId?: string }
 export interface HrHoliday { id: string; date: string; name: string; kind: "company" | "optional" }
-export interface ExpenseEvidence { description: string; date: string; filename?: string; mime?: string; dataUrl?: string }
+export interface ExpenseEvidence { description: string; date: string; filename?: string; mime?: string; /** The receipt on the server (lib/hr/files.ts). */ fileKey?: string; /** A receipt from before files were kept there. */ dataUrl?: string }
+type HrList = "loans" | "assetRequests" | "trainingPrograms" | "trainings" | "roster" | "shiftSwaps" | "taxDeclarations";
 interface HrOperationsState {
   settings: HrPolicySettings; audit: HrOperationAudit[]; evidence: Record<string, ExpenseEvidence>; filingReferences: Record<string, string>; reviews: HrReview[]; regularisations: HrRegularisation[]; policyQuestions: HrPolicyQuestion[]; customHolidays: HrHoliday[]; removedHolidays: string[]; letterRequests: HrLetterRequest[]; leaveAdjustments: HrLeaveAdjustment[];
+  loans: HrLoan[]; assetRequests: HrAssetRequest[]; trainingPrograms: HrTrainingProgram[]; trainings: HrTrainingAssignment[]; /** Unset until HR changes the usual shifts. */ shifts?: HrShift[]; roster: HrRosterRow[]; shiftSwaps: HrShiftSwap[]; taxDeclarations: HrTaxDeclaration[];
+  /** Adds a record to one of the lists above, or replaces the one with its id. */
+  put: <K extends HrList>(list: K, record: HrOperationsState[K][number]) => void;
+  saveShifts: (shifts: HrShift[]) => void;
   saveSettings: (settings: HrPolicySettings) => void;
   log: (entry: Omit<HrOperationAudit, "id" | "at">) => void;
   saveEvidence: (id: string, evidence: ExpenseEvidence) => void;
@@ -67,6 +73,12 @@ export const useHrOperationsStore = create<HrOperationsState>()(persist((set) =>
   removeHoliday: (id) => set((state) => state.customHolidays.some((item) => item.id === id) ? { customHolidays: state.customHolidays.filter((item) => item.id !== id) } : { removedHolidays: [...state.removedHolidays, id] }),
   addPolicyQuestion: (question) => set((state) => ({ policyQuestions: [question, ...state.policyQuestions] })),
   replyPolicyQuestion: (id, reply, repliedBy) => set((state) => ({ policyQuestions: state.policyQuestions.map((item) => item.id === id ? { ...item, status: "answered", reply, repliedBy, repliedAt: new Date().toISOString() } : item) })),
+  loans: [], assetRequests: [], trainingPrograms: [], trainings: [], roster: [], shiftSwaps: [], taxDeclarations: [],
+  put: (list, record) => set((state) => {
+    const rows = state[list] as { id: string }[];
+    return { [list]: rows.some((item) => item.id === record.id) ? rows.map((item) => item.id === record.id ? record : item) : [record, ...rows] } as Partial<HrOperationsState>;
+  }),
+  saveShifts: (shifts) => set({ shifts }),
   saveSettings: (settings) => set({ settings }),
   addRegularisation: (request) => set((state) => ({ regularisations: [request, ...state.regularisations] })),
   decideRegularisation: (id, patch) => set((state) => ({ regularisations: state.regularisations.map((item) => item.id === id ? { ...item, ...patch, decidedAt: new Date().toISOString() } : item) })),

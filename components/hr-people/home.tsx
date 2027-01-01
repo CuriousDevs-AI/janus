@@ -13,7 +13,9 @@ import { derivedCelebrations, timeAgo } from "@/lib/hr/engage";
 import { useHolidays } from "@/lib/hr/holidays";
 import { canDecide } from "@/lib/hr/leave";
 import { useLeaveTypes } from "@/lib/hr/leave-hooks";
-import { buildPayslip } from "@/lib/hr/payroll";
+import { payslipMonth } from "@/lib/hr/payroll";
+import { useMyPayslips } from "@/lib/hr/payroll-api";
+import { lockedMonths } from "@/components/hr-people/payroll";
 import { canDecideExpense } from "@/components/hr-people/expenses";
 import { HrEmpty, HrPanel, HrStats, hrDate, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
@@ -70,8 +72,7 @@ export function HrHomeView({ role, actorId }: { role: HrDemoRole; actorId: strin
   const weekday = (date: string) => formatDate(date, { weekday: "long" });
 
   // Payslip
-  const lockedKeys = payrollRuns.filter((item) => item.status === "locked").map((item) => item.id.replace(/^pay-/, "")).sort().reverse();
-  const slip = actor && lockedKeys[0] ? buildPayslip(actor, lockedKeys[0]) : null;
+  const slip = useMyPayslips(lockedMonths(payrollRuns)).data?.[0];
 
   // Who is out
   const out = leaveRequests.filter((item) => item.status === "approved" && item.from <= today && today <= item.to);
@@ -123,7 +124,7 @@ export function HrHomeView({ role, actorId }: { role: HrDemoRole; actorId: strin
       </ul> : <HrEmpty>No news yet. Announcements from HR appear here.</HrEmpty>}</Card>
       <Card title="Celebrations & newcomers" link={{ href: engageHref, label: "See all" }}>{celebrations.length ? <ul className="divide-y divide-border text-sm">{celebrations.map((item) => { const wished = (meta[item.id]?.reactions["🎉"] ?? []).includes(actorId); return <li key={item.id} className="flex items-center gap-3 px-5 py-3"><span aria-hidden className="text-xl">{celebrationEmoji[item.kind]}</span><p className="min-w-0 flex-1">{item.text}</p>{item.employee.id !== actorId && <Button size="sm" variant={wished ? "default" : "outline"} aria-pressed={wished} onClick={() => react(item.id, "🎉", actorId)}>{wished ? "Wished" : item.kind === "newcomer" ? "Welcome" : "Wish"}</Button>}</li>; })}</ul> : <HrEmpty>No birthdays or anniversaries this week.</HrEmpty>}</Card>
       <Card title="Upcoming holidays" link={{ href: href("holiday-calendar"), label: "Holiday calendar" }}>{holidaysNext.length ? <ul className="divide-y divide-border text-sm">{holidaysNext.map((item) => <li key={item.id} className="flex items-center justify-between gap-3 px-5 py-3"><div><p className="font-medium">{item.name}</p><p className="text-xs text-muted-foreground">{hrDate(item.date).replace(/ \d{4}$/, "")} · {weekday(item.date)}{item.kind === "optional" ? " · optional" : ""}</p></div>{item.kind === "optional" && ![0, 6].includes(new Date(`${item.date}T12:00:00`).getDay()) && <Button size="sm" variant="outline" asChild><Link href={href("leave-apply", `&from=${item.date}`)} aria-label={`Apply for leave on ${item.name}`}>Apply</Link></Button>}</li>)}</ul> : <HrEmpty>No holidays coming up.</HrEmpty>}</Card>
-      <Card title="Payslip" link={{ href: href("my-payslips"), label: "All payslips" }}>{slip ? <div className="space-y-2 px-5 py-4"><p className="text-xs text-muted-foreground">{slip.label}</p><p className="text-3xl font-semibold">{hrMoney(slip.net)}</p><p className="text-xs text-muted-foreground">Net pay · {slip.paidDays}/{slip.totalDays} days paid</p><Button size="sm" variant="outline" asChild><Link href={href("my-payslips")}>View payslip</Link></Button></div> : <HrEmpty>Uh oh! Your payslip will show up here after payroll is released.</HrEmpty>}</Card>
+      <Card title="Payslip" link={{ href: href("my-payslips"), label: "All payslips" }}>{slip ? <div className="space-y-2 px-5 py-4"><p className="text-xs text-muted-foreground">{payslipMonth(slip.month)}</p><p className="text-3xl font-semibold">{hrMoney(slip.net)}</p><p className="text-xs text-muted-foreground">Net pay · {slip.paidDays}/{slip.totalDays} days paid</p><Button size="sm" variant="outline" asChild><Link href={href("my-payslips")}>View payslip</Link></Button></div> : <HrEmpty>Uh oh! Your payslip will show up here after payroll is released.</HrEmpty>}</Card>
       <Card title="Out today">{absentNames.length ? <ul className="divide-y divide-border text-sm">{absentNames.map((id) => { const leave = out.find((item) => item.employeeId === id); return <li key={id} className="flex items-center justify-between gap-3 px-5 py-2.5"><span>{nameOf(id)}</span><span className="text-xs text-muted-foreground">{leave ? `Back ${hrDate(leave.to).replace(/ \d{4}$/, "")}` : "On leave"}</span></li>; })}</ul> : <HrEmpty>Everyone is in today.</HrEmpty>}</Card>
       <Card title="Track my requests"><ul className="grid grid-cols-2 gap-px bg-border">{track.map((item) => <li key={item.label} className="bg-surface"><Link href={item.to} className="block px-5 py-3 hover:bg-surface-2"><span className="text-2xl font-semibold">{item.n}</span><span className="block text-xs text-muted-foreground">{item.label} in progress</span></Link></li>)}</ul></Card>
       <Card title="Updates for you">{updates.length ? <ul className="divide-y divide-border text-sm">{updates.map((item) => <li key={item.id} className="px-5 py-3"><p>{item.text}</p><p className="text-[11px] text-muted-foreground">{item.by} · {timeAgo(item.at)}</p></li>)}</ul> : <HrEmpty>No updates yet. Decisions on your requests show up here.</HrEmpty>}</Card>

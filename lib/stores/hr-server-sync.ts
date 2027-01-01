@@ -61,6 +61,12 @@ const BINDINGS: Binding[] = [
   { kind: "acknowledgement", store: documents, field: "acknowledgements", shape: "map" },
   { kind: "exit", store: lifecycle, field: "exits", shape: "list" },
   { kind: "career", store: career, field: "changes", shape: "list" },
+  { kind: "asset_request", store: operations, field: "assetRequests", shape: "list" },
+  { kind: "training", store: operations, field: "trainings", shape: "list" },
+  { kind: "shift_swap", store: operations, field: "shiftSwaps", shape: "list" },
+  // About one person, and only theirs and HR's.
+  { kind: "loan", store: operations, field: "loans", shape: "list" },
+  { kind: "tax_declaration", store: operations, field: "taxDeclarations", shape: "list" },
   // HR's own work: only HR sees it.
   { kind: "candidate", store: people, field: "candidates", shape: "list" },
   { kind: "payroll_issue", store: people, field: "payrollIssues", shape: "list" },
@@ -71,27 +77,33 @@ const BINDINGS: Binding[] = [
   { kind: "filing", store: operations, field: "filingReferences", shape: "map" },
   { kind: "candidate_detail", store: lifecycle, field: "candidateDetails", shape: "map" },
   { kind: "onboarding_note", store: lifecycle, field: "onboardingNotes", shape: "map" },
+  { kind: "exit_interview", store: lifecycle, field: "exitInterviews", shape: "map" },
   { kind: "import", store: imports, field: "batches", shape: "list" },
-  // Payroll months: everyone sees which months are final, only HR the totals.
+  { kind: "training_program", store: operations, field: "trainingPrograms", shape: "list" },
+  { kind: "roster", store: operations, field: "roster", shape: "list" },
+  // Payroll months: everyone sees which months are final, only HR the totals. They move by
+  // payroll's own steps on the server (lib/hr/payroll-api.ts), so nothing here saves one.
   { kind: "payroll_run", store: people, field: "payrollRuns", shape: "list" },
   // Company-wide HR settings everyone reads.
   { kind: "config", store: operations, field: "settings", shape: "setting" },
   { kind: "config", store: operations, field: "customHolidays", shape: "setting" },
   { kind: "config", store: operations, field: "removedHolidays", shape: "setting" },
+  { kind: "config", store: operations, field: "shifts", shape: "setting" },
   { kind: "config", store: documents, field: "policies", shape: "setting" },
   { kind: "config", store: org, field: "departments", shape: "setting" },
   { kind: "config", store: org, field: "roles", shape: "setting" },
   { kind: "config", store: org, field: "assignments", shape: "setting" },
 ];
 /** What a person who is not HR may send; the server checks each field again. */
-const SELF_SERVICE = new Set(["leave", "attendance", "audit", "document", "onboarding", "expense", "expense_evidence", "review", "regularisation", "policy_question", "letter", "document_extra", "acknowledgement", "career"]);
+const SELF_SERVICE = new Set(["leave", "attendance", "audit", "document", "onboarding", "expense", "expense_evidence", "review", "regularisation", "policy_question", "letter", "document_extra", "acknowledgement", "career", "loan", "asset_request", "training", "shift_swap", "tax_declaration"]);
+const READ_ONLY = "payroll_run";
 /**
  * Entries that hang off another record (a claim's receipt, a document's extras). The server finds
  * their owner through that record, so they wait in its queue until it has been saved.
  */
 const PARENT_KIND: Record<string, string> = { expense_evidence: "expense", document_extra: "document" };
 /** What they may withdraw (delete) while it waits. */
-const WITHDRAWABLE = new Set(["regularisation"]);
+const WITHDRAWABLE = new Set(["regularisation", "loan", "asset_request", "shift_swap"]);
 const REFRESH_MS = 60_000;
 /** How soon to ask again while Janus does not answer and a change waits. */
 const RETRY_MS = 15_000;
@@ -107,6 +119,8 @@ function toRecords(binding: Binding, value: unknown): Array<Record<string, unkno
 }
 
 function fromRecords(binding: Binding, records: ServerRecord[], current: unknown): unknown {
+  // Newest month first, which the screens take as the current one.
+  if (binding.kind === READ_ONLY) return records.map((record) => record.data).sort((a, b) => b.id.localeCompare(a.id));
   if (binding.shape === "list") return records.map((record) => record.data);
   if (binding.shape === "map") return Object.fromEntries(records.map((record) => [record.data.id, record.data.value]));
   // A setting the server does not have yet keeps this browser's default.
@@ -141,10 +155,13 @@ let read = false;
 const queue = new Map<string, Promise<boolean>>();
 
 /** Asks the server about HR records, saying which company and person this page is for: another tab may have moved the session. */
-async function hrApi<T>(path: string, init?: RequestInit): Promise<T> {
+const hrApi = <T,>(path: string, init?: RequestInit) => hrRequest<T>(`records${path}`, init);
+
+/** Any HR request of this page's company and person (payroll, files). */
+export async function hrRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const [company, person] = (await hrSession).split(":");
   try {
-    return await api<T>(`/hr/records${path}?company=${company}&person=${person}`, init);
+    return await api<T>(`/hr/${path}${path.includes("?") ? "&" : "?"}company=${company}&person=${person}`, init);
   } catch (error) {
     // The app reads the session again, and reloads into it (session-provider.tsx).
     if (error instanceof APIError && error.code === "session_moved") window.dispatchEvent(new Event("janus-session-changed"));
@@ -267,7 +284,7 @@ function compareUnknown(place: string, { records }: Records) {
         const ids = new Set(Array.isArray(here) ? here.map((item: Item) => item?.id) : []);
         if (Array.isArray(list)) for (const item of list as Item[]) if (item?.id) all.push({ kind: binding.kind, item, there: ids.has(item.id) });
       } else {
-        for (const item of toRecords(binding, state[binding.field])) {
+        if (binding.kind !== READ_ONLY) for (const item of toRecords(binding, state[binding.field])) {
           const data = held(binding.kind, item.id);
           all.push({ kind: binding.kind, item, there: Boolean(data) && (binding.kind !== "employee" || samePerson(item, data!)) });
         }
@@ -339,7 +356,7 @@ async function load() {
     // Kinds the server has none of yet, but this HR admin's browser does: upload them once.
     const upload: Record<string, unknown[]> = {};
     for (const binding of BINDINGS) {
-      if ((result.records[binding.kind] ?? []).some((record) => owns(binding, record.key))) continue;
+      if (binding.kind === READ_ONLY || (result.records[binding.kind] ?? []).some((record) => owns(binding, record.key))) continue;
       const local = toRecords(binding, (binding.store.getState() as Record<string, unknown>)[binding.field]).filter((record) => !refused.has(`${binding.kind}:${record.id}`));
       if (local.length) upload[binding.kind] = [...(upload[binding.kind] ?? []), ...local];
     }
@@ -487,6 +504,7 @@ function change(id: string, data: Item | null) {
 }
 
 function push(binding: Binding, value: unknown, before: unknown) {
+  if (binding.kind === READ_ONLY) return;
   // Until the server has been read, the browser's copy tells what is changed; who may change it, the server decides.
   if (!read) {
     if (!opened) return;

@@ -44,6 +44,16 @@ def _run_out(
             f"TDS for {', '.join(old_regime)} (old tax regime) is left for your accountant and "
             "is not in the total.",
         )
+    claims, loans = sum(line.claims for line in lines), sum(line.loan for line in lines)
+    if claims:
+        notes.append(
+            f"₹{claims:,} of approved expense claims is paid with these salaries and is not in "
+            "the totals."
+        )
+    if loans:
+        notes.append(
+            f"₹{loans:,} of loan instalments is taken from these salaries and is not in the totals."
+        )
     return schemas.PayrollRunOut(
         month=f"{month:%Y-%m}",
         label=f"{month:%b %Y}",
