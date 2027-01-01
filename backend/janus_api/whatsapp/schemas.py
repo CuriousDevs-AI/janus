@@ -91,7 +91,9 @@ MEDIA_KINDS = ("image", "video", "audio", "document")
 
 class SendMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["text", "template", "image", "video", "audio", "document", "email"]
+    kind: Literal[
+        "text", "template", "image", "video", "audio", "document", "email", "contact_request"
+    ]
     body: str = Field(default="", max_length=4096, pattern=r"^[^\x00]*$")
     templateName: str = Field(default="", max_length=512, pattern=r"^[a-z0-9_]*$")
     language: str = Field(default="", max_length=20, pattern=r"^[A-Za-z_]*$")
@@ -114,7 +116,7 @@ class SendMessage(BaseModel):
             return self
         if self.subject:
             raise ValueError("Only emails have a subject")
-        if self.kind == "text":
+        if self.kind in ("text", "contact_request"):
             if (
                 not self.body.strip()
                 or self.templateName
@@ -214,6 +216,11 @@ class ConversationOut(BaseModel):
     numberLabel: str | None = None
     channel: str = "whatsapp"
     email: str | None = None
+    # WhatsApp: their username, whether they have not shared their number with us, and whether
+    # Janus can send them the button that asks for it.
+    username: str | None = None
+    numberNotShared: bool = False
+    canAskNumber: bool = False
     subject: str | None = None
     members: list[MemberOut] = Field(default_factory=list)
 

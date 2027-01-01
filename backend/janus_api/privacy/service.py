@@ -698,6 +698,7 @@ async def build_export(db: AsyncSession, tenant_id: int, contact_id: int) -> dic
             "name": c.name,
             "email": c.email,
             "phone": c.phone_e164,
+            "whatsappUsernames": sorted({t.username for t in threads if t.username}),
             "company": c.company,
             "gstin": c.gstin,
             "placeOfSupply": c.place_of_supply,
@@ -1362,7 +1363,7 @@ async def erase(
         await db.execute(
             update(Conversation)
             .where(Conversation.tenant_id == tenant_id, Conversation.id.in_(threads))
-            .values(last_message_body=None, subject=None)
+            .values(last_message_body=None, subject=None, external_id=None, username=None)
         )
         # Anything still waiting to go out is not sent.
         await db.execute(

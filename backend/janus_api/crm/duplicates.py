@@ -202,7 +202,8 @@ async def scan(db: AsyncSession, tenant_id: int) -> int:
     ).all()
     known = {tuple(sorted(int(i) for i in (g.entity_ids or []))): g for g in groups}
     for key, g in known.items():
-        if g.status == "pending" and key not in found:
+        # What WhatsApp told us is not something the scan can find again.
+        if g.status == "pending" and key not in found and g.match_field != "whatsapp_account":
             await db.delete(g)
     added = 0
     for key, (field, value) in found.items():
@@ -303,7 +304,7 @@ async def find_duplicates(
 
 # Everything that belongs to a customer moves to the one kept, so the person's data export and
 # erasure find it there. Tags, custom field values, a price book and live sequences the kept
-# customer already has, and a chat on a number they already chat on, cannot be moved twice.
+# customer already has cannot be moved twice; two chats on one number become one (_join_chats).
 _MOVE = (
     "leads",
     "crm_activities",
@@ -403,6 +404,96 @@ async def _move_everything(db: AsyncSession, tenant_id: int, loser: int, winner:
         ),
         args,
     )
+
+
+async def _join_chats(db: AsyncSession, tenant_id: int, loser: int, winner: int) -> None:
+    """Both customers have a chat on the same number: its messages go to the kept customer's chat
+    and the other, now empty, is closed. What the two chats say about the customer is joined: the
+    opt-out of either, the longest wait, the WhatsApp id."""
+    pairs = (
+        await db.execute(
+            text(
+                "SELECT l.id AS l, w.id AS w FROM whatsapp_conversations l"
+                " JOIN whatsapp_conversations w ON w.tenant_id = l.tenant_id"
+                " AND w.connection_id = l.connection_id AND w.contact_id = :w"
+                " WHERE l.tenant_id = :t AND l.contact_id = :l ORDER BY l.id FOR UPDATE"
+            ),
+            {"t": tenant_id, "l": loser, "w": winner},
+        )
+    ).all()
+    for pair in pairs:
+        ids = {"t": tenant_id, "l": pair.l, "w": pair.w}
+        for table in ("chat_media", "whatsapp_messages"):
+            await db.execute(
+                text(
+                    f"UPDATE {table} SET conversation_id = :w"
+                    " WHERE tenant_id = :t AND conversation_id = :l"
+                ),
+                ids,
+            )
+        await db.execute(
+            text(
+                "UPDATE crm_quotes SET sent_conversation_id = :w"
+                " WHERE tenant_id = :t AND sent_conversation_id = :l"
+            ),
+            ids,
+        )
+        old = (
+            await db.execute(
+                text("SELECT * FROM whatsapp_conversations WHERE tenant_id = :t AND id = :l"), ids
+            )
+        ).one()
+        await db.execute(
+            text(
+                "UPDATE whatsapp_conversations SET external_id = NULL, username = NULL,"
+                " unread_count = 0, awaiting_since = NULL, sla_due_at = NULL, snoozed_until = NULL,"
+                " last_message_body = NULL, status = 'closed', closed_reason = 'duplicate',"
+                " closed_at = now() WHERE tenant_id = :t AND id = :l"
+            ),
+            ids,
+        )
+        await db.execute(
+            text(
+                "UPDATE whatsapp_conversations SET"
+                " external_id = coalesce(CAST(:external_id AS varchar), external_id),"
+                " username = coalesce(CAST(:username AS varchar), username),"
+                " number_hidden = CASE WHEN CAST(:inbound AS timestamptz) >"
+                " coalesce(last_inbound_at, '-infinity') THEN :hidden ELSE number_hidden END,"
+                " unread_count = unread_count + :unread,"
+                " status = CASE WHEN :status = 'open' THEN 'open' ELSE status END,"
+                " snoozed_until = CASE WHEN :status = 'open' THEN NULL ELSE snoozed_until END,"
+                " closed_reason = CASE WHEN :status = 'open' THEN NULL ELSE closed_reason END,"
+                " closed_at = CASE WHEN :status = 'open' THEN NULL ELSE closed_at END,"
+                " assigned_user_id = coalesce(assigned_user_id, :assigned),"
+                " lead_id = coalesce(lead_id, :lead), crm_id = coalesce(crm_id, :crm),"
+                " opted_out_at = coalesce(opted_out_at, CAST(:opted_out AS timestamptz)),"
+                " awaiting_since = least(awaiting_since, CAST(:awaiting AS timestamptz)),"
+                " sla_due_at = least(sla_due_at, CAST(:sla AS timestamptz)),"
+                " last_inbound_at = greatest(last_inbound_at, CAST(:inbound AS timestamptz)),"
+                " last_message_body = CASE WHEN :last > last_message_at THEN"
+                " CAST(:body AS varchar) ELSE last_message_body END,"
+                " last_message_at = greatest(last_message_at, :last)"
+                " WHERE tenant_id = :t AND id = :w"
+            ),
+            {
+                "t": tenant_id,
+                "w": pair.w,
+                "external_id": old.external_id,
+                "username": old.username,
+                "hidden": old.number_hidden,
+                "unread": old.unread_count,
+                "status": old.status,
+                "assigned": old.assigned_user_id,
+                "lead": old.lead_id,
+                "crm": old.crm_id,
+                "opted_out": old.opted_out_at,
+                "awaiting": old.awaiting_since,
+                "sla": old.sla_due_at,
+                "inbound": old.last_inbound_at,
+                "last": old.last_message_at,
+                "body": old.last_message_body,
+            },
+        )
 
 
 def _same(mine: str | None, theirs: str | None) -> bool:
@@ -526,6 +617,7 @@ async def merge_contacts(
             or 0
         )
         await _move_everything(db, tenant_id, loser_id, winner_id)
+        await _join_chats(db, tenant_id, loser_id, winner_id)
         await repoint_targets(db, tenant_id, "customer", [loser_id], winner_id)
         # The kept customer takes what it lacks: a phone, an email, a company. Each is one per
         # customer, so the other record lets go first.

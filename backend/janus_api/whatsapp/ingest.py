@@ -22,8 +22,8 @@ from janus_api.plugins.providers import meta_chat, meta_graph
 from janus_api.plugins.providers.meta_webhook import MAX_BODY
 from janus_api.sources.ingest import MAX_PAYLOAD, parse_json, read_body, store_event
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
-from janus_api.whatsapp import automation, phone_app, providers
-from janus_api.whatsapp.models import ChatMedia, Message, WhatsAppConnection
+from janus_api.whatsapp import automation, identity, phone_app, providers
+from janus_api.whatsapp.models import ChatMedia, Conversation, Message, WhatsAppConnection
 from janus_api.whatsapp.providers import email as email_provider
 from janus_api.whatsapp.providers.cloud import NUMBER_FIELDS, parse_cloud_webhook
 from janus_api.whatsapp.routing import (
@@ -358,12 +358,19 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
         await apply_reaction(db, receipt.connection_id, item, "customer")
         event.result = "reaction"
         return
+    if item.get("type") == "system":
+        event.result = await apply_account_change(db, event, receipt.connection_id, item)
+        return
     is_email = event.payload.get("kind") == "email"
     # Messenger / Instagram Direct: the customer is known by their id on that channel only.
     is_meta = event.payload.get("kind") == "meta_message"
     external_id = ""
     subject: str | None = None
     automatic = False
+    # WhatsApp: the customer's user id and username; `from` is missing when they hide their number.
+    ident: str | None = None
+    username: str | None = None
+    hidden = False
     if is_meta:
         sender_info = item.get("sender")
         external_id = str(sender_info.get("id", "")) if isinstance(sender_info, dict) else ""
@@ -389,21 +396,16 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
         automatic = bool(item.get("automatic"))
     else:
         sender = item.get("from")
-        if not isinstance(sender, str) or not sender.isdigit():
+        ident = identity.user_id(item.get("from_user_id"))
+        hidden = not sender
+        if hidden and ident is None:
+            raise ProcessingError("whatsapp_phone_required")
+        if not hidden and (not isinstance(sender, str) or not sender.isdigit()):
             raise ProcessingError("whatsapp_phone_required")
         address = ""
-        phone = normalize_phone("+" + sender)
+        phone = identity.shared_number(item) if hidden else normalize_phone(f"+{sender}")
         received_at = event_time(item.get("timestamp"))
-        name = ""
-        contacts = event.payload.get("contacts", [])
-        if isinstance(contacts, list):
-            for entry in contacts:
-                if (
-                    isinstance(entry, dict)
-                    and entry.get("wa_id") == sender
-                    and isinstance(entry.get("profile"), dict)
-                ):
-                    name = str(entry["profile"].get("name", ""))[:160]
+        name, username = identity.profile(event.payload.get("contacts"), sender, ident)
         kind, body, media = read_content(item)
     account = (
         await db.scalars(
@@ -424,12 +426,10 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
     if is_meta:
         known = await meta_chat.find_contact(db, receipt.connection_id, external_id)
         contact = await db.get(Contact, known) if known else None
+    elif is_email:
+        contact = await db.scalar(select(Contact).where(Contact.email == address))
     else:
-        contact = await db.scalar(
-            select(Contact).where(
-                Contact.email == address if is_email else Contact.phone_e164 == phone
-            )
-        )
+        contact = await identity.find(db, event.tenant_id, phone, ident)
     lead = None
     if contact is not None:
         # The customer's open lead in this number's workspace; when all are won or lost, either a
@@ -465,6 +465,35 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
             result = "new_profile"
         lead = await db.get(Lead, lead_id)
         contact = await db.get(Contact, contact_id)
+    elif ident is not None and (contact is not None or phone is None):
+        # Known by their WhatsApp id, or new and without a number.
+        added = contact is None
+        if contact is None:
+            contact = Contact(
+                tenant_id=event.tenant_id,
+                name=name or (f"@{username}" if username else "WhatsApp customer"),
+                phone_e164=None,
+                email=None,
+                company="",
+            )
+            db.add(contact)
+            await db.flush()
+        contact_id, lead_id, result = await capture(
+            db,
+            event.tenant_id,
+            event.receipt_id,
+            {"name": name},
+            event.owner_id,
+            "whatsapp",
+            crm_id=crm_id,
+            contact_id=contact.id,
+        )
+        if added:
+            from janus_api.developers.outbound import emit
+
+            result = "new_profile"
+            await emit(db, event.tenant_id, "customer.created", {"contact_id": contact_id})
+        lead = await db.get(Lead, lead_id)
     else:
         contact_id, lead_id, result = await capture(
             db,
@@ -483,6 +512,10 @@ async def process_event(db: AsyncSession, event: RawEvent) -> None:
     )
     if is_meta and thread.external_id != external_id:
         thread.external_id = external_id
+    if account.channel == "whatsapp":
+        # A number other than the one saved for them: reply to the account that wrote.
+        other = ident is not None and contact.phone_e164 != phone
+        await identity.learn(db, thread, ident, username, hidden or other)
     new_chat = thread.last_inbound_at is None
     first = new_chat and thread.assigned_user_id is None
     thread.last_inbound_at = max(thread.last_inbound_at or received_at, received_at)
@@ -787,8 +820,9 @@ async def apply_echo(
 ) -> None:
     """A message the business typed in the WhatsApp Business app: shown as ours, never resent,
     and it counts as answering the customer."""
-    recipient = item.get("to")
-    if not isinstance(recipient, str) or not recipient.isdigit():
+    ident = identity.user_id(item.get("to_user_id"))
+    phone = identity.phone_of(item.get("to"))
+    if phone is None and ident is None:
         raise ProcessingError("whatsapp_phone_required")
     if await db.scalar(
         select(Message.id).where(
@@ -797,13 +831,13 @@ async def apply_echo(
     ):
         event.result = "duplicate"
         return
-    contact = await db.scalar(
-        select(Contact).where(Contact.phone_e164 == normalize_phone("+" + recipient))
-    )
+    contact = await identity.find(db, event.tenant_id, phone, ident)
     if contact is None:  # A chat that started on the phone before Janus: nothing to attach to.
         event.result = "ignored"
         return
     thread = await get_or_create_conversation(db, event.tenant_id, connection_id, contact.id)
+    _, username = identity.profile(event.payload.get("contacts"), item.get("to"), ident)
+    await identity.learn(db, thread, ident, username, phone is None)
     sent_at = event_time(item.get("timestamp"))
     if item.get("type") == "reaction":
         await apply_reaction(db, connection_id, item, "team")
@@ -847,6 +881,68 @@ async def apply_echo(
     event.contact_id, event.result = contact.id, "echo"
 
 
+async def apply_account_change(
+    db: AsyncSession, event: RawEvent, connection_id: int, item: dict[str, object]
+) -> str:
+    """The customer changed their phone number: WhatsApp gives them a new user id, and the new
+    number when it may be shown (user_changed_number) or not (user_changed_user_id)."""
+    news = item.get("system")
+    if not isinstance(news, dict) or news.get("type") not in (
+        "user_changed_number",
+        "user_changed_user_id",
+    ):
+        return "ignored"
+    before = identity.user_id(news.get("previous_user_id"))
+    ident = identity.user_id(news.get("user_id")) or identity.user_id(item.get("from_user_id"))
+    number = identity.phone_of(news.get("wa_id")) if news["type"] == "user_changed_number" else None
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"crm:{event.tenant_id}"},
+    )
+    contact = await identity.by_user_id(db, event.tenant_id, before) if before else None
+    if contact is None:
+        old = identity.phone_of(item.get("from"))
+        contact = await identity.find(db, event.tenant_id, old, None) if old else None
+    if contact is None:
+        return "ignored"
+    threads = list(
+        await db.scalars(
+            select(Conversation)
+            .join(
+                WhatsAppConnection,
+                WhatsAppConnection.connection_id == Conversation.connection_id,
+            )
+            .where(Conversation.contact_id == contact.id, WhatsAppConnection.channel == "whatsapp")
+            .order_by(Conversation.id)
+            .with_for_update(of=Conversation)
+        )
+    )
+    known = number is not None and contact.phone_e164 == number
+    words = "The customer changed their phone number on WhatsApp"
+    if number is None:
+        words += " and has not shared the new one. Replies here still reach them."
+    elif known:
+        words += "."
+    else:
+        taken = await identity.find(db, event.tenant_id, number, None)
+        if taken is None:
+            await identity.save_number(db, contact, number)
+            words += ". Janus saved the new number."
+        else:
+            await identity.suggest_merge(db, event.tenant_id, contact.id, taken.id)
+            words += ". Another customer already has the new number: see Duplicates."
+    for thread in threads:
+        # The id is the same on every number of one business portfolio, so only chats that had
+        # the old one (or none yet, on the number this came to) take the new one.
+        if thread.external_id == before or thread.connection_id == connection_id:
+            await identity.learn(db, thread, ident, hidden=number is None)
+        if thread.connection_id == connection_id and not known:
+            system_event(db, thread, words, "number_changed")
+    await db.flush()
+    event.contact_id = contact.id
+    return "number_changed"
+
+
 async def apply_status(db: AsyncSession, connection_id: int, item: dict[str, object]) -> None:
     status = item.get("status")
     if status not in {"sent", "delivered", "read", "failed"}:
@@ -872,9 +968,17 @@ async def apply_status(db: AsyncSession, connection_id: int, item: dict[str, obj
         and message.provider_id not in ids
     ):
         raise ProcessingError("whatsapp_message_id_conflict")
-    recipient = item.get("recipient_id")
-    if recipient and recipient != message.payload.get("to"):
+    # A message sent to a user id has no number to compare.
+    recipient, sent_to = item.get("recipient_id"), message.payload.get("to")
+    if recipient and sent_to and recipient != sent_to:
         raise ProcessingError("whatsapp_recipient_conflict")
+    ident = identity.user_id(item.get("recipient_user_id"))
+    if ident and sent_to:
+        # The first time we learn the id of someone we wrote to by number: if they later hide the
+        # number, their message still finds them.
+        thread = await db.get(Conversation, message.conversation_id)
+        if thread is not None and thread.external_id is None:
+            await identity.learn(db, thread, ident)
     timestamp = event_time(item.get("timestamp"))
     message.provider_id = str(item["id"])
     rank = {"failed": 1, "sent": 1, "delivered": 2, "read": 3}

@@ -30,7 +30,7 @@ from janus_api.crm import quote_schemas as qs
 from janus_api.crm.models import Contact, Deal, Lead
 from janus_api.crm.quote_models import CrmQuote, CrmQuoteEvent, CrmQuoteVersion
 from janus_api.sources.models import SourceConnection
-from janus_api.whatsapp import providers, routing
+from janus_api.whatsapp import identity, providers, routing
 from janus_api.whatsapp.models import ChatMedia, Conversation, Message, WhatsAppConnection
 
 
@@ -301,15 +301,13 @@ async def queue(
             media = await _pdf_media(db, quote, thread, version, filename, sender_id)
         body = text
     else:
-        if not contact.phone_e164:
-            raise ApiError("phone_required", "The customer has no phone number.", 422)
+        reach = identity.recipient(number, thread, contact)
         if thread.opted_out_at is not None:
             raise ApiError(
                 "opted_out",
                 "This customer sent STOP. They can be messaged after they write START.",
                 409,
             )
-        to = contact.phone_e164.lstrip("+")
         if template is not None:
             if "templates" not in providers.capabilities(number.provider):
                 raise ApiError("provider_unsupported", "This number cannot send templates.", 422)
@@ -340,7 +338,7 @@ async def queue(
             payload = {
                 "messaging_product": "whatsapp",
                 "recipient_type": "individual",
-                "to": to,
+                **reach,
                 "type": "template",
                 "template": {
                     "name": found.name,
@@ -374,7 +372,7 @@ async def queue(
                 payload = {
                     "messaging_product": "whatsapp",
                     "recipient_type": "individual",
-                    "to": to,
+                    **reach,
                     "type": "document",
                     "document": {"id": None, "caption": text[:1024], "filename": filename},
                     **marks,
@@ -384,7 +382,7 @@ async def queue(
                 payload = {
                     "messaging_product": "whatsapp",
                     "recipient_type": "individual",
-                    "to": to,
+                    **reach,
                     "type": "text",
                     "text": {"body": text, "preview_url": True},
                     **marks,

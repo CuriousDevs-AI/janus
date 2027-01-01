@@ -2,6 +2,9 @@
 const ERRORS: Record<string, string> = {
   meta_131047: "The 24-hour reply window had closed. Send an approved template instead.",
   meta_131026: "WhatsApp could not deliver this. The number may not be on WhatsApp, or the customer's app is out of date.",
+  meta_131062: "WhatsApp cannot send this to a customer who has not shared their number. Ask for their number first.",
+  number_not_shared: "The customer has not shared their number, and this provider can only send to a number.",
+  phone_required: "The customer has no phone number.",
   meta_131050: "The customer has stopped marketing messages from you on WhatsApp.",
   meta_131049: "Meta held this back to protect the customer's experience (too many business messages). Try again later or call them.",
   meta_131056: "Too many messages to this customer in a short time. Wait a little before sending again.",

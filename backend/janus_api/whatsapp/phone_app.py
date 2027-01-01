@@ -32,7 +32,7 @@ from janus_api.crm.crm_workspace import ensure_default_crm
 from janus_api.crm.models import Contact, Lead
 from janus_api.crm.service import normalize_phone
 from janus_api.sources.models import SourceConnection
-from janus_api.whatsapp import meta, providers
+from janus_api.whatsapp import identity, meta, providers
 from janus_api.whatsapp.models import ChatMedia, Message, WhatsAppConnection
 
 ASK_WITHIN = timedelta(hours=24)
@@ -135,6 +135,10 @@ async def apply_contacts(db: AsyncSession, tenant_id: int, value: dict[str, Any]
         if item.get("action") != "add" or not isinstance(contact, dict):
             continue  # Removed from the phone: the CRM keeps its customer.
         phone = _phone(contact.get("phone_number"))
+        ident = identity.user_id(contact.get("user_id"))
+        if ident and await identity.by_user_id(db, tenant_id, ident):
+            # A customer who hid their number, and the phone's address book has it.
+            await identity.find(db, tenant_id, phone, ident)
         name = str(contact.get("full_name") or contact.get("first_name") or "").strip()
         if phone and name and "\x00" not in name:
             names[phone] = name[:160]
@@ -151,7 +155,7 @@ async def apply_history(db: AsyncSession, row: WhatsAppConnection, value: dict[s
     # Pieces arrive together: each waits its turn to change the progress.
     await db.refresh(row, with_for_update=True)
     state = dict(row.phone_sync or {})
-    threads: list[tuple[str, list[dict[str, Any]]]] = []
+    threads: list[tuple[str | None, str | None, list[dict[str, Any]]]] = []
     for piece in _rows(value.get("history")):
         if any(e.get("code") == HISTORY_OFF for e in _rows(piece.get("errors"))):
             state["history"] = "off"  # The business chose not to share them.
@@ -166,12 +170,14 @@ async def apply_history(db: AsyncSession, row: WhatsAppConnection, value: dict[s
             phone = _phone(thread.get("id")) or (
                 _phone(context.get("wa_id")) if isinstance(context, dict) else None
             )
-            if phone:
-                threads.append((phone, _rows(thread.get("messages"))))
-    known = await _known(db, row.tenant_id, {phone for phone, _ in threads})
-    for phone, messages in threads:
-        if phone in known and messages:
-            await _file_chat(db, row, known[phone], messages, business)
+            ident = identity.user_id(context.get("user_id") if isinstance(context, dict) else None)
+            items = _rows(thread.get("messages")) + _rows(thread.get("message_echoes"))
+            if (phone or ident) and items:
+                threads.append((phone, ident, items))
+    for phone, ident, messages in threads:
+        customer = await identity.find(db, row.tenant_id, phone, ident)
+        if customer is not None:
+            await _file_chat(db, row, customer, messages, business)
     row.phone_sync = state
     await db.flush()
 

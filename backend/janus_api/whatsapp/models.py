@@ -112,8 +112,12 @@ class Conversation(Base):
     reassigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     first_replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     subject: Mapped[str | None] = mapped_column(String(500))
-    # Messenger / Instagram (0200): the customer's Page- or Instagram-scoped id on this channel.
-    external_id: Mapped[str | None] = mapped_column(String(64))
+    # The customer's id on this channel: Page- or Instagram-scoped (0200), or WhatsApp's
+    # business-scoped user id (0579, whatsapp/identity.py).
+    external_id: Mapped[str | None] = mapped_column(String(140))
+    username: Mapped[str | None] = mapped_column(String(80))
+    # Meta does not give us their number now: replies go to the id.
+    number_hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class ConversationMember(Base):

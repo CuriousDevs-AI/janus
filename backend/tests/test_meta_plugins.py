@@ -1262,3 +1262,222 @@ async def test_meta_never_takes_the_request_for_past_chats(
     assert not await sync_once(worker)
     row = (await client.get("/v1/whatsapp/numbers", headers=owner.headers)).json()[0]
     assert row["pastChats"] == "late" and "within 24 hours" in row["attention"]
+
+
+async def test_a_customer_who_hides_their_number(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    meta_app: None,
+    monkeypatch: pytest.MonkeyPatch,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    """A WhatsApp username customer: a lead and a chat without a number, replies to their user id,
+    the number saved when they share it, and the same customer after they change it."""
+    from janus_api.whatsapp import meta
+
+    sent: list[dict[str, Any]] = []
+
+    async def fake(method: str, path: str, token: str, **kwargs: Any) -> dict[str, Any]:
+        if path.endswith("/messages"):
+            sent.append(kwargs["payload"])
+            return {"messages": [{"id": f"wamid.out{len(sent)}"}]}
+        return {"display_phone_number": "+91 98765 44444", "is_on_biz_app": False}
+
+    async def exchange(app_id: str, secret: str, code: str) -> str:
+        return "business-token"
+
+    monkeypatch.setattr(meta, "request", fake)
+    monkeypatch.setattr(meta, "exchange_code", exchange)
+    owner = await signup(client, mailbox)
+    made = await client.post(
+        "/v1/whatsapp/embedded-signup",
+        headers=owner.headers,
+        json={"code": "one-time-code-xyz", "wabaId": "105554400", "phoneNumberId": "104440002"},
+    )
+    assert made.status_code == 201, made.text
+    clock = int(time.time()) - 600
+
+    async def hook(field: str = "messages", **value: Any) -> None:
+        nonlocal clock
+        clock += 1
+        for key in ("messages", "statuses", "message_echoes"):
+            for item in value.get(key, []):
+                item["timestamp"] = str(clock)
+        value["metadata"] = {"phone_number_id": "104440002"}
+        entry = {"id": "105554400", "changes": [{"field": field, "value": value}]}
+        answer = await deliver(client, {"object": "whatsapp_business_account", "entry": [entry]})
+        assert answer.status_code == 200, answer.text
+        await drain(worker)
+
+    def person(ident: str, **more: Any) -> dict[str, Any]:
+        return {"profile": {"name": "Pablo", "username": "pablo.m"}, "user_id": ident, **more}
+
+    def text_from(ident: str, mid: str, words: str, **more: Any) -> dict[str, Any]:
+        body = {"type": "text", "text": {"body": words}}
+        return {"from_user_id": ident, "id": mid, **body, **more}
+
+    async def chats() -> list[dict[str, Any]]:
+        listed = await client.get("/v1/whatsapp/conversations", headers=owner.headers)
+        assert listed.status_code == 200, listed.text
+        rows: list[dict[str, Any]] = listed.json()
+        return rows
+
+    async def write(chat: str, key: str, **data: Any) -> httpx.Response:
+        return await client.post(
+            f"/v1/whatsapp/conversations/{chat}/messages",
+            headers={**owner.headers, "Idempotency-Key": key},
+            json=data,
+        )
+
+    first, second = "IN.13491208655302741918", "IN.ENT.99Ab"
+    await hook(contacts=[person(first)], messages=[text_from(first, "u1", "Price?")])
+    await hook(contacts=[person(first)], messages=[text_from(first, "u2", "Hello?")])
+    (chat,) = await chats()
+    assert (chat["name"], chat["phone"], chat["username"]) == ("Pablo", None, "pablo.m")
+    assert chat["numberNotShared"] and chat["canAskNumber"] and chat["leadId"]
+    assert chat["unreadCount"] == 2
+
+    # Replies, reactions and the "share your number" button go to the id, never to a number.
+    assert (await write(chat["id"], "k1", kind="text", body="Rs 500")).status_code == 202
+    asked = await write(chat["id"], "k2", kind="contact_request", body="Your number?")
+    assert asked.status_code == 202, asked.text
+    while await send_once(worker):
+        pass
+    assert [(m["recipient"], m["type"]) for m in sent] == [
+        (first, "text"),
+        (first, "interactive"),
+    ]
+    assert all("to" not in m for m in sent)
+    assert sent[1]["interactive"] == {
+        "type": "request_contact_info",
+        "body": {"text": "Your number?"},
+        "action": {"name": "request_contact_info"},
+    }
+    update = {"id": "wamid.out1", "status": "delivered", "recipient_user_id": first}
+    await hook(contacts=[person(first)], statuses=[update])
+    rows = (
+        await client.get(f"/v1/whatsapp/conversations/{chat['id']}/messages", headers=owner.headers)
+    ).json()
+    assert next(r for r in rows if r["body"] == "Rs 500")["status"] == "delivered"
+
+    # Someone else's card is not their number; the answer to the button is.
+    def card(mid: str, origin: str, phone: str) -> dict[str, Any]:
+        phones = [{"phone": f"+{phone}", "wa_id": phone, "type": "CELL"}]
+        people = [{"origin": origin, "phones": phones}]
+        return {"from_user_id": first, "id": mid, "type": "contacts", "contacts": people}
+
+    await hook(contacts=[person(first)], messages=[card("u3", "other", "919833300077")])
+    assert (await chats())[0]["phone"] is None
+    await hook(contacts=[person(first)], messages=[card("u4", "contact_request", "919833300088")])
+    (chat,) = await chats()
+    assert chat["phone"] == "+919833300088" and not chat["canAskNumber"]
+    assert (await write(chat["id"], "k3", kind="contact_request", body="?")).status_code == 409
+
+    # Typed on the phone to the same person: in the same chat.
+    echo = {"from": "919876544444", "to_user_id": first, "id": "e1", "type": "text"}
+    await hook("smb_message_echoes", message_echoes=[{**echo, "text": {"body": "Hi"}}])
+
+    # A new phone number means a new id; the customer stays one.
+    moved = {
+        "type": "user_changed_user_id",
+        "body": "User changed",
+        "previous_user_id": first,
+        "user_id": second,
+    }
+    await hook(messages=[{"id": "s1", "type": "system", "system": moved}])
+    await hook(contacts=[person(second)], messages=[text_from(second, "u5", "New phone")])
+    shown = {"previous_user_id": second, "user_id": first, "wa_id": "919833300099"}
+    (chat,) = await chats()
+    assert chat["phone"] == "+919833300088" and chat["lastMessageBody"] == "New phone"
+    await hook(
+        messages=[
+            {"id": "s2", "type": "system", "system": {"type": "user_changed_number", **shown}}
+        ]
+    )
+    (chat,) = await chats()
+    assert chat["phone"] == "+919833300099"
+
+    # With the number shown, replies use it; a customer first met by number is known without it.
+    await hook(
+        contacts=[person(first, wa_id="919833300099")],
+        messages=[text_from(first, "u6", "Here", **{"from": "919833300099"})],
+    )
+    assert (await write(chat["id"], "k4", kind="text", body="OK")).status_code == 202
+    while await send_once(worker):
+        pass
+    assert sent[-1]["to"] == "919833300099" and "recipient" not in sent[-1]
+    async with admin_engine.connect() as db:
+        assert await db.scalar(text("SELECT count(*) FROM contacts")) == 1
+        assert await db.scalar(text("SELECT count(*) FROM leads")) == 1
+        failed = "SELECT count(*) FROM raw_events WHERE status = 'failed'"
+        assert await db.scalar(text(failed)) == 0
+
+
+async def test_two_chats_of_one_whatsapp_customer_merge_into_one(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    meta_app: None,
+    monkeypatch: pytest.MonkeyPatch,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    """Known by number, then writing without it: two customers until the number arrives. Janus
+    asks a person to merge them, and the merge leaves one chat with every message."""
+    from janus_api.whatsapp import meta
+
+    async def fake(method: str, path: str, token: str, **kwargs: Any) -> dict[str, Any]:
+        return {"display_phone_number": "+91 98765 44444"}
+
+    async def exchange(app_id: str, secret: str, code: str) -> str:
+        return "business-token"
+
+    monkeypatch.setattr(meta, "request", fake)
+    monkeypatch.setattr(meta, "exchange_code", exchange)
+    owner = await signup(client, mailbox)
+    made = await client.post(
+        "/v1/whatsapp/embedded-signup",
+        headers=owner.headers,
+        json={"code": "one-time-code-xyz", "wabaId": "105554400", "phoneNumberId": "104440002"},
+    )
+    assert made.status_code == 201, made.text
+    ident, number = "IN.777", "919833300011"
+
+    async def say(mid: str, words: str, ago: int, **who: str) -> None:
+        item = {"id": mid, "type": "text", "text": {"body": words}, **who}
+        item["timestamp"] = str(int(time.time()) - ago)
+        value = {"metadata": {"phone_number_id": "104440002"}, "messages": [item]}
+        entry = {"id": "105554400", "changes": [{"field": "messages", "value": value}]}
+        body = {"object": "whatsapp_business_account", "entry": [entry]}
+        assert (await deliver(client, body)).status_code == 200
+        await drain(worker)
+
+    await say("m1", "stop", 90, **{"from": number})
+    await say("m2", "Without my number", 60, from_user_id=ident)
+    async with admin_engine.connect() as db:
+        assert await db.scalar(text("SELECT count(*) FROM crm_duplicate_groups")) == 0
+    await say("m3", "With it again", 30, **{"from": number, "from_user_id": ident})
+    listed = (await client.get("/v1/whatsapp/conversations", headers=owner.headers)).json()
+    assert {c["lastMessageBody"] for c in listed} == {"stop", "With it again"}
+    async with admin_engine.connect() as db:
+        group = (await db.execute(text("SELECT * FROM crm_duplicate_groups"))).one()
+        keep = await db.scalar(text("SELECT id FROM contacts WHERE phone_e164 IS NOT NULL"))
+    assert group.match_field == "whatsapp_account" and group.status == "pending"
+    from janus_api.crm import duplicates
+
+    async with async_sessionmaker(admin_engine)() as db, db.begin():
+        await duplicates.scan(db, group.tenant_id)  # The regular check does not drop it.
+    async with async_sessionmaker(admin_engine)() as db, db.begin():
+        await duplicates.merge_contacts(db, group.tenant_id, 1, group.id, int(keep or 0))
+    (chat,) = (await client.get("/v1/whatsapp/conversations", headers=owner.headers)).json()
+    assert chat["phone"] == f"+{number}" and chat["lastMessageBody"] == "With it again"
+    assert chat["optedOut"]  # STOP on either chat stands.
+    rows = (
+        await client.get(f"/v1/whatsapp/conversations/{chat['id']}/messages", headers=owner.headers)
+    ).json()
+    said = [r["body"] for r in rows if r["direction"] == "inbound"]
+    assert sorted(said) == ["With it again", "Without my number", "stop"]
+    await say("m4", "Still me", 5, from_user_id=ident)
+    async with admin_engine.connect() as db:
+        live = "SELECT count(*) FROM contacts WHERE archived_at IS NULL"
+        assert await db.scalar(text(live)) == 1

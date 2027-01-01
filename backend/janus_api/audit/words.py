@@ -354,6 +354,7 @@ WORDS: dict[str, str] = {
     "whatsapp.configured": "Set up WhatsApp",
     "whatsapp.conversation_assigned": "Assigned a chat",
     "whatsapp.conversation_status": "Changed a chat's status",
+    "whatsapp.customer_number": "Saved a customer's number from WhatsApp",
     "whatsapp.embedded_signup": "Connected WhatsApp",
     "whatsapp.mailbox_connected": "Connected a mailbox",
     "whatsapp.message_queued": "Queued a chat message",

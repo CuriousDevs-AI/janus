@@ -267,6 +267,11 @@ export interface WhatsAppConversation {
   numberLabel: string | null;
   channel: ChatChannel;
   email: string | null;
+  /** WhatsApp: their username, when they have one. */
+  username?: string | null;
+  /** They write from a WhatsApp username and have not shared their phone number. */
+  numberNotShared?: boolean;
+  canAskNumber?: boolean;
   /** Email chats: the latest subject. */
   subject: string | null;
   members: ChatMember[];

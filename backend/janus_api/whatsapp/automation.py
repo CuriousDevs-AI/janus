@@ -19,7 +19,7 @@ from janus_api.core.errors import ApiError
 from janus_api.core.security import now, random_token
 from janus_api.crm.models import Contact, Lead
 from janus_api.sources.models import SourceConnection
-from janus_api.whatsapp import providers, routing
+from janus_api.whatsapp import identity, providers, routing
 from janus_api.whatsapp.models import (
     Conversation,
     ConversationTag,
@@ -260,6 +260,13 @@ async def _assign(
     return {"detail": f"Assigned to user {user}", "output": {"userId": user}}
 
 
+def _reach(account: WhatsAppConnection, thread: Conversation, contact: Contact) -> dict[str, str]:
+    try:
+        return identity.recipient(account, thread, contact)
+    except ApiError as error:
+        raise ChatStepError(error.code, error.message) from error
+
+
 async def _send(
     db: AsyncSession,
     thread: Conversation,
@@ -363,7 +370,7 @@ async def _send(
         payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
-            "to": (contact.phone_e164 or "").lstrip("+"),
+            **_reach(account, thread, contact),
             "type": "template",
             "template": {
                 "name": template.name,
@@ -395,7 +402,7 @@ async def _send(
         payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
-            "to": (contact.phone_e164 or "").lstrip("+"),
+            **_reach(account, thread, contact),
             "type": "text",
             "text": {"body": text, "preview_url": False},
             **marks,

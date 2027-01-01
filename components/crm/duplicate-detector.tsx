@@ -18,6 +18,7 @@ import { restsOnTurn, type TurnSpot } from "@/lib/crm/page-turn";
 const MATCH: Record<string, string> = {
   email: "Same email",
   phone: "Same phone number",
+  whatsapp_account: "Same WhatsApp account",
   name_company: "Same name at the same company",
   similar_name: "Very similar name, same company or email domain",
 };

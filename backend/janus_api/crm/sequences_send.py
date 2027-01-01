@@ -27,7 +27,7 @@ from janus_api.crm.models import Contact, Deal, Lead
 from janus_api.crm.template_models import MessageTemplate
 from janus_api.org.models import Tenant
 from janus_api.sources.models import SourceConnection
-from janus_api.whatsapp import providers, routing
+from janus_api.whatsapp import identity, providers, routing
 from janus_api.whatsapp.models import Conversation, Message, WhatsAppConnection
 
 POSITIONAL = re.compile(r"\{\{\s*(\d+)\s*\}\}")
@@ -355,13 +355,14 @@ async def send_whatsapp(
 ) -> int:
     if not await is_connected(db, account):
         raise StepError("whatsapp_not_ready", "The sequence's WhatsApp number is not connected.")
-    if not contact.phone_e164:
-        raise StepError("phone_required", "The customer has no phone number.", "skip")
+    try:
+        reach = identity.recipient(account, thread, contact)
+    except ApiError as error:
+        raise StepError(error.code, error.message, "skip") from error
     await _consent_check(db, contact, "whatsapp")
     capabilities = providers.capabilities(account.provider)
     open_now = window_open(thread)
     text = str(config.get("text") or "").strip()
-    to = contact.phone_e164.lstrip("+")
     if text and open_now:
         if "session" not in capabilities:
             raise StepError("provider_unsupported", "This number cannot send replies.")
@@ -369,7 +370,7 @@ async def send_whatsapp(
         payload: dict[str, Any] = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
-            "to": to,
+            **reach,
             "type": "text",
             "text": {"body": rendered.body, "preview_url": False},
             **marks,
@@ -425,7 +426,7 @@ async def send_whatsapp(
     payload = {
         "messaging_product": "whatsapp",
         "recipient_type": "individual",
-        "to": to,
+        **reach,
         "type": "template",
         "template": {
             "name": match.name,

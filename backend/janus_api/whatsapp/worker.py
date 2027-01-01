@@ -80,7 +80,7 @@ async def run_once(factory: async_sessionmaker[AsyncSession]) -> bool:
                     **{"messaging_type": "RESPONSE", "tag": None},
                     **meta_chat.reply_mode(account.channel, thread.last_inbound_at),
                 }
-            elif message.kind == "text" and (
+            elif message.kind in ("text", "contact_request") and (
                 thread.last_inbound_at is None
                 or thread.last_inbound_at + timedelta(hours=24) <= now()
             ):

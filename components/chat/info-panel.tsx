@@ -197,6 +197,9 @@ export function InfoPanel({
               <Building2 className="size-3 shrink-0" /> <span className="truncate">{thread.company}</span>
             </p>
           )}
+          {thread.username && (
+            <p className="truncate text-[11px] text-muted-foreground">@{thread.username} on WhatsApp</p>
+          )}
           {(thread.phone || thread.email) && (
             <p className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
               <Phone className="size-3 shrink-0" /> <span className="truncate">{thread.phone || thread.email}</span>

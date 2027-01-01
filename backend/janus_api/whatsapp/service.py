@@ -29,7 +29,7 @@ from janus_api.org.models import Membership
 from janus_api.org.service import active_member, lock_workspace
 from janus_api.plugins.providers import meta_chat
 from janus_api.sources.models import SourceConnection
-from janus_api.whatsapp import meta, phone_app, providers, routing, schemas
+from janus_api.whatsapp import identity, meta, phone_app, providers, routing, schemas
 from janus_api.whatsapp.models import (
     ChatAgentStatus,
     ChatEvent,
@@ -345,7 +345,14 @@ async def open_conversation(
         return (await conversations(db, actor, conversation_id=existing))[0]
     if row.channel == "email" and not contact.email:
         raise ApiError("email_required", "This customer needs an email address first.", 422)
-    if row.channel != "email" and not contact.phone:
+    written = await db.scalar(
+        select(Conversation.id).where(
+            Conversation.connection_id == row.connection_id,
+            Conversation.contact_id == contact_id,
+            Conversation.external_id.is_not(None),
+        )
+    )
+    if row.channel != "email" and not contact.phone and written is None:
         raise ApiError(
             "phone_required", "This customer needs a phone number before using WhatsApp.", 422
         )
@@ -387,6 +394,14 @@ async def visibility(db: AsyncSession, actor: Actor) -> ColumnElement[bool] | No
     )
 
 
+# A chat whose messages moved to another on the same number when its customer was merged
+# (crm/duplicates.py) is empty and closed: kept for the reports, never listed.
+_NOT_JOINED = or_(
+    Conversation.closed_reason.is_distinct_from("duplicate"),
+    Conversation.last_message_body.is_not(None),
+)
+
+
 def _view(view: str, me: int) -> list[ColumnElement[bool]]:
     member = select(ConversationMember.id).where(
         ConversationMember.conversation_id == Conversation.id, ConversationMember.user_id == me
@@ -423,7 +438,7 @@ async def view_counts(db: AsyncSession, actor: Actor) -> schemas.ViewCounts:
     columns = [
         func.count(Conversation.id).filter(and_(*_view(v, actor.user.id))).label(v) for v in VIEWS
     ]
-    query = select(*columns).where(Conversation.tenant_id == actor.session.tenant_id)
+    query = select(*columns).where(Conversation.tenant_id == actor.session.tenant_id, _NOT_JOINED)
     if seen is not None:
         query = query.where(seen)
     row = (await db.execute(query)).one()
@@ -475,7 +490,7 @@ async def conversations(
         .outerjoin(LeadOwner, LeadOwner.id == ChatLead.owner_id)
         .outerjoin(AssignedUser, AssignedUser.id == Conversation.assigned_user_id)
         .outerjoin(CrmWorkspace, CrmWorkspace.id == Conversation.crm_id)
-        .where(Conversation.tenant_id == actor.session.tenant_id)
+        .where(Conversation.tenant_id == actor.session.tenant_id, _NOT_JOINED)
     )
     if seen is not None:
         query = query.where(seen)
@@ -590,6 +605,10 @@ async def conversations(
             if c.connection_id in accounts
             else "whatsapp",
             email=p.email,
+            # A username reaches the customer as their number does: hidden with it.
+            username=c.username if "phone" not in policy.hidden else None,
+            numberNotShared=p.phone_e164 is None and identity.user_id(c.external_id) is not None,
+            canAskNumber=identity.can_ask(accounts.get(c.connection_id), c, p),
             subject=c.subject,
             members=members_by_conv.get(c.id, []),
         )
@@ -793,8 +812,7 @@ async def queue_message(
             row.channel, thread.external_id, thread.last_inbound_at, data.kind, body
         )
     else:
-        if not contact.phone_e164:
-            raise ApiError("phone_required", "The customer has no phone number.", 422)
+        reach = identity.recipient(row, thread, contact)
         if contact.do_not_contact:
             raise ApiError(
                 "do_not_contact",
@@ -827,12 +845,24 @@ async def queue_message(
         payload = {
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
-            "to": contact.phone_e164.lstrip("+"),
+            **reach,
             "type": data.kind,
         }
         if data.kind == "text":
             _require_window(thread)
             payload["text"] = {"body": body, "preview_url": False}
+        elif data.kind == "contact_request":
+            _require_window(thread)
+            if not identity.can_ask(row, thread, contact):
+                raise ApiError(
+                    "number_known", "Only a customer who has not shared their number is asked.", 409
+                )
+            payload["type"] = "interactive"
+            payload["interactive"] = {
+                "type": "request_contact_info",
+                "body": {"text": body},
+                "action": {"name": "request_contact_info"},
+            }
         elif data.kind in schemas.MEDIA_KINDS:
             _require_window(thread)
             media = await db.get(ChatMedia, int(data.mediaId or 0))
@@ -1134,7 +1164,8 @@ async def react(
 ) -> schemas.MessageOut:
     """The team's reaction to a customer message, sent to WhatsApp and shown on the message."""
     thread = await get_conversation(db, actor, conversation_id)
-    if "reactions" not in providers.capabilities((await thread_number(db, thread)).provider):
+    account = await thread_number(db, thread)
+    if "reactions" not in providers.capabilities(account.provider):
         raise ApiError("provider_unsupported", "Reactions are not possible on this chat.", 422)
     if thread.opted_out_at is not None:
         raise ApiError("opted_out", "This customer sent STOP.", 409)
@@ -1147,7 +1178,7 @@ async def react(
     if target is None or not target.provider_id or target.direction not in ("inbound", "outbound"):
         raise ApiError("reply_target_invalid", "That message cannot be reacted to.", 422)
     contact = await db.get(Contact, thread.contact_id)
-    assert contact is not None and contact.phone_e164
+    assert contact is not None
     callback = random_token()
     db.add(
         Message(
@@ -1160,7 +1191,7 @@ async def react(
             payload={
                 "messaging_product": "whatsapp",
                 "recipient_type": "individual",
-                "to": contact.phone_e164.lstrip("+"),
+                **identity.recipient(account, thread, contact),
                 "type": "reaction",
                 "reaction": {"message_id": target.provider_id, "emoji": emoji},
                 "biz_opaque_callback_data": callback,

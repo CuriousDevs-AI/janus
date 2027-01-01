@@ -648,7 +648,7 @@ function ConversationView({
                     </span>
                   </div>
                   <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                    {thread.phone}
+                    {thread.phone ?? (thread.numberNotShared ? `${thread.username ? `@${thread.username} · ` : ""}Number not shared` : null)}
                     {thread.company && <> · {thread.company}</>}
                     {" · "}
                     {thread.assignedUserName ? <>With <span className="text-foreground">{thread.assignedUserName}</span></> : <span className="font-medium text-warning">Unassigned</span>}
@@ -1344,6 +1344,24 @@ function ReplyComposer({
       : freeLeft > 0
         ? `Service reply: free (${formatNumber(freeLeft)} of ${formatNumber(usage.data!.freeServicePerMonth)} free left this month)`
         : "Service reply: this month's free replies are used; Meta charges per message.";
+  /** WhatsApp's own button: one tap and the customer's number comes back, saved on the customer. */
+  async function askNumber() {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/whatsapp/conversations/${thread.id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ kind: "contact_request", body: "Please share your phone number so we can call you and keep your details in one place." }),
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+      });
+      onSent();
+      toast.success("Asked the customer for their number.");
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
   const template = templates.data?.find((t) => `${t.name}:${t.language}` === selected);
   const preview = template
     ? [
@@ -1442,6 +1460,16 @@ function ReplyComposer({
       }}
     >
       <div className="mx-auto flex max-w-2xl flex-col gap-2">
+        {thread.canAskNumber && (
+          <div className="flex flex-wrap items-center gap-2 border border-border bg-surface-2 px-3 py-2 text-xs">
+            <span className="min-w-0 flex-1 text-muted-foreground">
+              This customer has not shared their phone number. You can still chat here.
+            </span>
+            <Button type="button" size="sm" variant="outline" disabled={busy || !canReply} onClick={() => void askNumber()}>
+              <Phone className="size-3.5" /> Ask for number
+            </Button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <select
             id="message-mode"
