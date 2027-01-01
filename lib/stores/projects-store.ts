@@ -71,7 +71,9 @@ interface ProjectsState {
   addMilestone: (input: Omit<Milestone, "id" | "status">) => string | null;
   completeMilestone: (id: string, by: string) => string | null;
   /** `sameState` says whether the client is in the company's state: a milestone with an amount needs it for its invoice. */
-  acceptMilestone: (id: string, by: string, sameState: boolean | null) => Promise<string | null>;
+  /** `billTo` is the project's CRM customer: a milestone with an amount is billed to nobody else. */
+  acceptMilestone: (id: string, by: string, sameState: boolean | null, billTo?: { customer: string; company: string } | null) => Promise<string | null>;
+  linkCustomer: (projectId: string, customerId: string, name: string, by: string) => string | null;
   raiseDispute: (id: string, reason: string, by: string) => string | null;
   resolveDispute: (id: string, by: string) => string | null;
   addTask: (input: Omit<Task, "id" | "status">) => string | null;
@@ -182,6 +184,16 @@ export const useProjectsStore = create<ProjectsState>()(
         }));
         return null;
       },
+      linkCustomer: (projectId, customerId, name, by) => {
+        const project = get().projects.find((p) => p.id === projectId);
+        if (!project) return "Project not found.";
+        if (!customerId || !name.trim()) return "Choose the CRM customer.";
+        set((state) => ({
+          projects: state.projects.map((p) => p.id === projectId ? { ...p, customerId, client: p.client && p.client !== "Internal" ? p.client : name.trim() } : p),
+          trail: withTrail(state.trail, trailEntry("projects", TODAY, by, `Linked project ${project.name} to customer ${name.trim()}`)),
+        }));
+        return null;
+      },
       addMilestone: (input) => {
         if (input.name.trim().length < 3) return "Enter the milestone name.";
         if (input.amount < 0) return "The amount cannot be negative.";
@@ -198,7 +210,7 @@ export const useProjectsStore = create<ProjectsState>()(
         set((state) => ({ milestones: state.milestones.map((m) => m.id === id ? { ...m, status: "done", completedBy: by } : m) }));
         return null;
       },
-      acceptMilestone: async (id, by, sameState) => {
+      acceptMilestone: async (id, by, sameState, billTo) => {
         const milestone = get().milestones.find((m) => m.id === id);
         if (!milestone) return "Milestone not found.";
         if (milestone.status !== "done") return "Mark the milestone complete before it can be accepted.";
@@ -211,9 +223,9 @@ export const useProjectsStore = create<ProjectsState>()(
         let invoiceNumber: string | undefined;
         if (milestone.amount > 0) {
           if (sameState === null) return "Choose whether the client is in your state.";
-          const project = get().projects.find((p) => p.id === milestone.projectId);
+          if (!billTo?.customer.trim()) return "This project has no CRM customer to bill. Link one first.";
           const taxable = milestone.amount;
-          const created = await createInvoice({ customer: project?.client ?? "Client", customerCompany: project?.client ?? "", date: TODAY, dueDate: addDays(TODAY, 30), sameState, lines: [{ item: `Milestone: ${milestone.name}`, hsn: "9983", qty: 1, rate: taxable, gstRate: 18 }] }, by, `milestone:${milestone.id}`);
+          const created = await createInvoice({ customer: billTo.customer.trim(), customerCompany: billTo.company.trim(), date: TODAY, dueDate: addDays(TODAY, 30), sameState, lines: [{ item: `Milestone: ${milestone.name}`, hsn: "9983", qty: 1, rate: taxable, gstRate: 18 }] }, by, `milestone:${milestone.id}`);
           if (created.error) return created.error;
           invoiceNumber = created.number ?? undefined;
         }

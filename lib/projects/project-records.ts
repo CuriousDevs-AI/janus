@@ -107,7 +107,8 @@ export async function refreshProjectRecords(): Promise<void> {
       return {
         ...p,
         name: r.name,
-        client: r.client,
+        // A customer linked after the project was made names it better than the "Internal" it started with.
+        client: r.client === "Internal" && p.customerId ? p.client : r.client,
         status: r.status as typeof p.status,
         budget: Number(r.budget),
         start: r.start_on,

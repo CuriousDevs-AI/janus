@@ -81,6 +81,9 @@ class ProjectClosed(ProjectOut):
 class CustomerStateOut(BaseModel):
     # The GST state of the linked customer, to tell IGST from CGST and SGST; null when not known.
     customerState: str | None
+    # Whom a milestone is billed to: the linked customer, null when there is none to bill.
+    customer: str | None
+    customerCompany: str | None
 
 
 def _out(row: Project) -> ProjectOut:
@@ -205,13 +208,16 @@ async def change_status(
 async def customer_state(
     external_key: str, actor: Manage, _billing: Billing, db: Db
 ) -> CustomerStateOut:
-    """The GST state of the CRM customer this project is linked to and nothing else of theirs, for
-    whoever bills its milestones without access to that customer. No project, no link and no known
-    state all read the same."""
+    """The name and GST state of the CRM customer this project is linked to, which the bill itself
+    shows, and nothing else of theirs, for whoever bills its milestones without access to that
+    customer. No project and no link read the same."""
     tenant_id = actor.session.tenant_id
     customer = await project_customer(db, tenant_id, external_key)
+    billed = await crm.customer_to_bill(db, tenant_id, customer) if customer else None
     return CustomerStateOut(
-        customerState=await crm.customer_state(db, tenant_id, customer) if customer else None
+        customerState=billed.state if billed else None,
+        customer=billed.name if billed else None,
+        customerCompany=billed.company if billed else None,
     )
 
 

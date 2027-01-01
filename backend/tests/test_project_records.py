@@ -121,6 +121,10 @@ async def _member(
     return await accept_new(client, token), str(role.json()["id"])
 
 
+# Nobody to bill: no link, a customer that is gone, or no such project.
+NOBODY = {"customerState": None, "customer": None, "customerCompany": None}
+
+
 async def _state(client: httpx.AsyncClient, headers: dict[str, str], key: str) -> object:
     answer = await client.get(f"/v1/project-records/{key}/customer-state", headers=headers)
     assert answer.status_code == 200, answer.text
@@ -138,22 +142,30 @@ async def test_whoever_bills_a_project_gets_only_the_state_of_its_customer(
     )
     assert (await client.get(f"/v1/contacts/{customer}", headers=biller)).status_code == 403
 
-    assert await _state(client, biller, "linked") == {"customerState": "Karnataka"}
+    assert await _state(client, biller, "linked") == {
+        "customerState": "Karnataka",
+        "customer": "Buyer 9000003101",
+        "customerCompany": "",
+    }
     # A project without a link, and none at all, read the same.
-    assert await _state(client, biller, "nothing") == {"customerState": None}
+    assert await _state(client, biller, "nothing") == NOBODY
     # The bill's tax depends on it, so it is given with Address hidden, as for won deals.
     hidden = await client.put(
         f"/v1/field-access/{role}", headers=owner.headers, json={"fields": {"address": "hidden"}}
     )
     assert hidden.status_code == 200, hidden.text
-    assert await _state(client, biller, "linked") == {"customerState": "Karnataka"}
+    assert await _state(client, biller, "linked") == {
+        "customerState": "Karnataka",
+        "customer": "Buyer 9000003101",
+        "customerCompany": "",
+    }
 
     for name, permission in (("Planner", "projects:manage"), ("Clerk", "billing:manage")):
         one, _ = await _member(client, mailbox, owner, name, permission)
         refused = await client.get("/v1/project-records/linked/customer-state", headers=one)
         assert refused.status_code == 403
     other = await signup(client, mailbox, "other@example.com")
-    assert await _state(client, other.headers, "linked") == {"customerState": None}
+    assert await _state(client, other.headers, "linked") == NOBODY
 
 
 async def test_a_project_link_is_no_way_to_ask_about_any_customer(
@@ -172,11 +184,11 @@ async def test_a_project_link_is_no_way_to_ask_about_any_customer(
     for headers in (biller, seller):
         # The link the Owner made stays; new ones to customers they cannot open are not taken.
         assert await _link(client, headers, a=first, b=second, c=first) == {"a": first}
-        assert await _state(client, headers, "b") == {"customerState": None}
+        assert await _state(client, headers, "b") == NOBODY
         assert await _link(client, headers, a=second) == {}
         await _link(client, owner.headers, a=first)
 
     # Another company's customer is no customer here, not even for its Owner.
     other = await signup(client, mailbox, "other@example.com")
     assert await _link(client, other.headers, a=first) == {}
-    assert await _state(client, other.headers, "a") == {"customerState": None}
+    assert await _state(client, other.headers, "a") == NOBODY

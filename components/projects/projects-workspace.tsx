@@ -394,7 +394,7 @@ function ProjectsView({ me }: { me: string }) {
     setSaving(true);
     try {
       const ownerChosen = form.ownerId || undefined;
-      const problem = await addProject({ name: form.name, client: form.client.trim() || "Internal", customerId: form.customerId || undefined, type: form.type as Project["type"], owner: form.owner.trim() || me, start: form.start, end: form.end, budget: Number(form.budget), budgetLineId: form.budgetLineId }, me);
+      const problem = await addProject({ name: form.name, client: form.client.trim() || links.customers.find((c) => c.id === form.customerId)?.label || "Internal", customerId: form.customerId || undefined, type: form.type as Project["type"], owner: form.owner.trim() || me, start: form.start, end: form.end, budget: Number(form.budget), budgetLineId: form.budgetLineId }, me);
       if (problem) return toast.error(problem);
       toast.success("Project created; its budget is drawn from the fund line");
       setForm({ ...form, name: "", client: "", customerId: "", budget: "" });
@@ -425,7 +425,7 @@ function ProjectsView({ me }: { me: string }) {
           <div className="grid gap-3 sm:grid-cols-4">
             <div className="flex flex-col gap-1.5 sm:col-span-2"><Label htmlFor="pj-name">Name</Label><Input id="pj-name" value={form.name} onChange={(e) => set({ name: e.target.value })} /></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="pj-client">Client (blank for internal)</Label><Input id="pj-client" value={form.client} onChange={(e) => set({ client: e.target.value, customerId: "" })} /></div>
-            <div className="flex flex-col gap-1.5"><Label htmlFor="pj-customer">CRM customer (optional)</Label><select id="pj-customer" className={selectClass} value={form.customerId} onChange={(e) => { const picked = links.customers.find((c) => c.id === e.target.value); set({ customerId: e.target.value, client: picked?.label ?? form.client }); }}><option value="">None</option>{links.customers.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select></div>
+            <div className="flex flex-col gap-1.5"><Label htmlFor="pj-customer">CRM customer (who is billed)</Label><select id="pj-customer" className={selectClass} value={form.customerId} onChange={(e) => { const picked = links.customers.find((c) => c.id === e.target.value); set({ customerId: e.target.value, client: picked?.label ?? form.client }); }}><option value="">None, not billed</option>{links.customers.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="pj-type">Type</Label><select id="pj-type" className={selectClass} value={form.type} onChange={(e) => set({ type: e.target.value })}>{PROJECT_TYPES.map((t) => <option key={t}>{t}</option>)}</select></div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="pj-owner">Owner</Label>{people.length === 0 ? <Input id="pj-owner" value={form.owner} onChange={(e) => set({ owner: e.target.value, ownerId: "" })} /> : <select id="pj-owner" className={selectClass} value={form.ownerId} onChange={(e) => { const person = people.find((p) => p.user_id === e.target.value); set({ owner: person?.name ?? "", ownerId: e.target.value }); }}><option value="">Choose a person…</option>{people.map((p) => <option key={p.user_id} value={p.user_id}>{p.name}</option>)}</select>}</div>
             <div className="flex flex-col gap-1.5"><Label htmlFor="pj-start">Start</Label><Input id="pj-start" type="date" value={form.start} onChange={(e) => set({ start: e.target.value })} /></div>
@@ -491,8 +491,8 @@ function MilestonesView({ me }: { me: string }) {
   const [amount, setAmount] = React.useState("");
 
   const [accepting, setAccepting] = React.useState<Milestone | null>(null);
-  async function acceptOne(m: Milestone, sameState: boolean | null) {
-    const problem = await accept(m.id, me, sameState);
+  async function acceptOne(m: Milestone, sameState: boolean | null, billTo?: { customer: string; company: string }) {
+    const problem = await accept(m.id, me, sameState, billTo);
     if (problem) return problem;
     mirrorMilestoneStatus(m.projectId, m.id, "accepted").catch((error: unknown) => toast.warning(`Not accepted on the server: ${message(error)}`));
     toast.success(m.amount > 0 ? "Accepted; invoice created in Finance" : "Accepted");
@@ -561,26 +561,37 @@ function MilestonesView({ me }: { me: string }) {
           </table>
         </CardContent>
       </Card>
-      {accepting ? <AcceptMilestoneDialog milestone={accepting} project={projects.find((p) => p.id === accepting.projectId)} onAccept={(sameState) => acceptOne(accepting, sameState)} onClose={() => setAccepting(null)} /> : null}
+      {accepting ? <AcceptMilestoneDialog milestone={accepting} project={projects.find((p) => p.id === accepting.projectId)} onAccept={(sameState, billTo) => acceptOne(accepting, sameState, billTo)} onClose={() => setAccepting(null)} /> : null}
     </>
   );
 }
 
 /** Accepting a milestone bills it: says whom and how much, and asks for the place of supply when Janus does not know it. */
-function AcceptMilestoneDialog({ milestone, project, onAccept, onClose }: { milestone: Milestone; project: Project | undefined; onAccept: (sameState: boolean | null) => Promise<string | null>; onClose: () => void }) {
-  // Billing the project is enough to learn the state of its customer: opening them in the CRM is not needed.
+function AcceptMilestoneDialog({ milestone, project, onAccept, onClose }: { milestone: Milestone; project: Project | undefined; onAccept: (sameState: boolean | null, billTo: { customer: string; company: string }) => Promise<string | null>; onClose: () => void }) {
+  // Billing the project is enough to learn whom to bill and their state: opening them in the CRM is not needed.
   const bills = can(useSession(), "billing:manage");
-  const linked = useApi<{ customerState: string | null }>(project?.customerId && bills ? `/project-records/${encodeURIComponent(project.id)}/customer-state` : null).data;
-  const known = useSupply(project?.client ?? "", "", linked ? { state: linked.customerState } : null);
+  const lookup = useApi<{ customerState: string | null; customer: string | null; customerCompany: string | null }>(project?.customerId && bills ? `/project-records/${encodeURIComponent(project.id)}/customer-state` : null);
+  const customers = useCrmLinkOptions().customers;
+  const linkCustomer = useProjectsStore((state) => state.linkCustomer);
+  const me = useSession().user.name ?? "";
+  const [pickedId, setPickedId] = React.useState("");
+  const picked = customers.find((c) => c.id === pickedId);
+  const linked = lookup.data?.customer ? lookup.data : null;
+  const billTo = picked ? { customer: picked.label, company: "" } : linked ? { customer: linked.customer ?? "", company: linked.customerCompany ?? "" } : null;
+  const known = useSupply(billTo?.customer ?? "", billTo?.company ?? "", !picked && linked ? { state: linked.customerState } : null);
   const [supply, setSupply] = React.useState<boolean | null>(null);
   const sameState = supply ?? known.sameState;
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState("");
+  // Asked for only when the project has no customer that can be billed.
+  const needsCustomer = bills && !linked && !(project?.customerId && lookup.loading);
 
   async function save() {
+    if (!billTo) return setError("Link the CRM customer this project is for. A milestone is billed to nobody else.");
     if (sameState === null) return setError("Choose whether the client is in your state.");
     setSaving(true);
-    const problem = await onAccept(sameState);
+    if (picked && project) linkCustomer(project.id, picked.id, picked.label, me);
+    const problem = await onAccept(sameState, billTo);
     setSaving(false);
     if (problem) setError(problem); else onClose();
   }
@@ -588,10 +599,11 @@ function AcceptMilestoneDialog({ milestone, project, onAccept, onClose }: { mile
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent>
-        <DialogHeader><DialogTitle>Accept {milestone.name}</DialogTitle><DialogDescription>This bills {project?.client ?? "the client"} {money(milestone.amount)} plus 18% GST, due in 30 days.</DialogDescription></DialogHeader>
-        <PlaceOfSupplyField id="ms-supply" value={sameState} why={known.why} onChange={setSupply} />
+        <DialogHeader><DialogTitle>Accept {milestone.name}</DialogTitle><DialogDescription>{billTo ? `This bills ${billTo.customer} ${money(milestone.amount)} plus 18% GST, due in 30 days.` : !bills ? "Accepting this milestone raises an invoice, which needs access to Finance." : needsCustomer ? `This project has no CRM customer, so its ${money(milestone.amount)} cannot be billed yet.` : "Finding the customer to bill…"}</DialogDescription></DialogHeader>
+        {needsCustomer ? customers.length ? <div className="flex flex-col gap-1.5"><Label htmlFor="ms-customer">CRM customer</Label><select id="ms-customer" className={selectClass} value={pickedId} onChange={(e) => { setPickedId(e.target.value); setSupply(null); setError(""); }}><option value="">Choose the customer…</option>{customers.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}</select><p className="text-xs text-muted-foreground">The project is linked to them, and the invoice goes in their name.</p></div> : <p className="text-sm text-muted-foreground">Ask someone who can open this customer in the CRM to link them to the project.</p> : null}
+        {billTo ? <PlaceOfSupplyField id="ms-supply" value={sameState} why={known.why} onChange={setSupply} /> : null}
         {error ? <p role="alert" className="text-xs text-danger">{error}</p> : null}
-        <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={saving} onClick={save}>{saving ? "Accepting…" : "Accept and invoice"}</Button></DialogFooter>
+        <DialogFooter><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={saving || !billTo} onClick={save}>{saving ? "Accepting…" : "Accept and invoice"}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   );

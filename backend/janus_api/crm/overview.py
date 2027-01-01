@@ -561,6 +561,14 @@ async def deals_to_invoice(
     ]
 
 
+def remove_files_after_commit(db: AsyncSession, tenant_id: int, storage_keys: list[str]) -> None:
+    """Removes stored files once the caller's transaction commits (crm.attachments keeps the queue
+    every area's files go through)."""
+    from janus_api.crm.attachments import remove_files_after_commit as remove
+
+    remove(db, tenant_id, storage_keys)
+
+
 async def customer_exists(db: AsyncSession, tenant_id: int, contact_id: int) -> bool:
     found = await db.scalar(
         select(Contact.id).where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
@@ -582,18 +590,38 @@ async def customers_open_to(db: AsyncSession, actor: "Actor", contact_ids: set[i
     return set(rows.all())
 
 
-async def customer_state(db: AsyncSession, tenant_id: int, contact_id: int) -> str | None:
-    """The GST state this customer is billed in, as `deals_to_invoice` gives it, for whoever bills
-    them: they need not see the CRM, and it is given even with Address hidden from them, as the
-    tax on the bill depends on it and shows it."""
+@dataclass(frozen=True)
+class BilledCustomer:
+    name: str
+    company: str
+    state: str | None
+
+
+async def customer_to_bill(
+    db: AsyncSession, tenant_id: int, contact_id: int
+) -> BilledCustomer | None:
+    """Whom a bill to this customer names and the GST state they are billed in, as
+    `deals_to_invoice` gives them, for whoever bills them: they need not see the CRM, and the state
+    is given even with Address hidden from them, as the tax on the bill depends on it and shows
+    it. None for a customer that is gone, was erased or has no name to put on a bill."""
     row = (
         await db.execute(
             select(Contact, CrmAccount)
             .outerjoin(CrmAccount, CrmAccount.id == Contact.account_id)
-            .where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
+            .where(
+                Contact.tenant_id == tenant_id,
+                Contact.id == contact_id,
+                Contact.erased_at.is_(None),
+            )
         )
     ).one_or_none()
-    return _state(row[1] or row[0]) if row else None
+    if row is None:
+        return None
+    contact, account = row
+    name = (contact.name or contact.company or "").strip()
+    if not name:
+        return None
+    return BilledCustomer(name, (contact.company or "").strip(), _state(account or contact))
 
 
 async def erased_customers(db: AsyncSession, tenant_id: int, contact_ids: set[int]) -> set[int]:
