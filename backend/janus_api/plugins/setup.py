@@ -34,9 +34,12 @@ WEBHOOK_FIELDS = {
     "page": sorted({*LEAD_FIELDS, *CHAT_FIELDS}),
     "instagram": ["messages", "messaging_postbacks"],
     "whatsapp_business_account": [
+        "account_update",
+        "history",
         "message_template_quality_update",
         "message_template_status_update",
         "messages",
+        "smb_app_state_sync",
         "smb_message_echoes",
         "template_category_update",
     ],

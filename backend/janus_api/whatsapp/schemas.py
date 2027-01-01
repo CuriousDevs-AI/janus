@@ -50,6 +50,11 @@ class ConnectionOut(BaseModel):
     verifyToken: str | None = None
     # A provider number: whether Janus set its own webhook there (else paste callbackUrl).
     webhookRegistered: bool | None = None
+    # What someone must do about this number, in plain words ("" when nothing).
+    attention: str = ""
+    # A number that stays on the phone: asking | importing | done | off | late, and percent done.
+    pastChats: str | None = None
+    pastChatsProgress: int | None = None
 
 
 class TemplateOut(BaseModel):
@@ -425,7 +430,9 @@ class EmbeddedSignupInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     code: str = Field(min_length=10, max_length=2048, pattern=r"^[A-Za-z0-9_.#-]+$")
     wabaId: MetaId
-    phoneNumberId: MetaId
+    # Meta's event for a number that stays on the phone names only the account; Janus then asks
+    # Meta which number it is.
+    phoneNumberId: MetaId | None = None
     # The business keeps using the WhatsApp Business app on this number (coexistence): from
     # Meta's session event FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING.
     coexistence: bool = False

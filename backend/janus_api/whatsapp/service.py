@@ -29,7 +29,7 @@ from janus_api.org.models import Membership
 from janus_api.org.service import active_member, lock_workspace
 from janus_api.plugins.providers import meta_chat
 from janus_api.sources.models import SourceConnection
-from janus_api.whatsapp import meta, providers, routing, schemas
+from janus_api.whatsapp import meta, phone_app, providers, routing, schemas
 from janus_api.whatsapp.models import (
     ChatAgentStatus,
     ChatEvent,
@@ -125,8 +125,21 @@ async def thread_number(db: AsyncSession, thread: Conversation) -> WhatsAppConne
 async def connection_out(
     db: AsyncSession, row: WhatsAppConnection, token: str | None = None
 ) -> schemas.ConnectionOut:
+    from janus_api.plugins.models import PluginConnection
+
     source = await db.get(SourceConnection, row.connection_id)
     assert source is not None
+    plugin = (
+        await db.get(PluginConnection, row.plugin_connection_id)
+        if row.plugin_connection_id is not None
+        else None
+    )
+    sync = row.phone_sync or {}
+    past = sync.get("history")
+    if past in ("due", "unsure"):
+        past = "asking"
+    elif past == "asked":
+        past = "importing"
     return schemas.ConnectionOut(
         id=str(source.id),
         label=row.label,
@@ -147,6 +160,15 @@ async def connection_out(
         callbackUrl=f"{str(get_settings().public_api_url).rstrip('/')}/v1/ingest/whatsapp/{source.public_key}",
         webhookVerifiedAt=row.webhook_verified_at,
         verifyToken=token,
+        attention=(
+            plugin.last_error or ""
+            if plugin is not None
+            and plugin.status == "needs_attention"
+            and row.webhook_verified_at is not None
+            else ""
+        ),
+        pastChats=past,
+        pastChatsProgress=sync.get("progress") if past == "importing" else None,
     )
 
 
@@ -262,6 +284,13 @@ async def ensure_ready(
     status = await db.scalar(
         select(SourceConnection.status).where(SourceConnection.id == row.connection_id)
     )
+    if status != "connected" and row.webhook_verified_at and row.channel == "whatsapp":
+        raise ApiError(
+            "whatsapp_not_ready",
+            "This WhatsApp number is not working in Janus right now. Business Management → "
+            "Plugins says what to do.",
+            409,
+        )
     if status != "connected" or not row.webhook_verified_at:
         raise ApiError(
             "whatsapp_not_ready", "Verify the WhatsApp callback in Meta before sending.", 409
@@ -1942,6 +1971,10 @@ async def check_health(db: AsyncSession, actor: Actor, number_id: int) -> schema
         row.verified_name = health.verified_name[:200]
     row.health_checked_at = now()
     await db.flush()
+    from janus_api.plugins.service import sync_number
+
+    if row.channel == "whatsapp":
+        await sync_number(db, row)  # Meta answers again: an earlier warning is over.
     return await connection_out(db, row)
 
 
@@ -1970,8 +2003,8 @@ SIGNUP_LIMITS = (
     "Keeping the WhatsApp Business app on the phone needs app version 2.24.17 or later; groups, "
     "broadcast lists, disappearing and view-once messages stay on the phone only, and sending is "
     "limited to 20 messages a second.",
-    "Janus does not copy the phone's past chats or contacts; new chats from now on appear in "
-    "Janus.",
+    "If you let Meta share your past chats, Janus adds the last 180 days for customers already in "
+    "your CRM. Personal chats are not copied, and no leads are made from them.",
     "To send templates, add a payment method in WhatsApp Manager.",
 )
 
@@ -1983,39 +2016,29 @@ async def embedded_signup(
     subscribes our app to their account (so its webhooks reach Janus), and registers the number
     for the Cloud API unless the business keeps the WhatsApp Business app on it (coexistence),
     where the number is already registered."""
-    from janus_api.plugins.service import check_number
-
     tenant_id = actor.session.tenant_id
     await lock_workspace(db, tenant_id, actor.user.id, "sources:manage")
-    await check_number(db, actor, data.phoneNumberId)
+    if data.phoneNumberId is not None:  # Before Meta's one-time code is spent.
+        await _free_number(db, actor, data.phoneNumberId)
     if not signup_config().enabled:
         raise ApiError("embedded_signup_unavailable", "Connect with Facebook is not set up.", 503)
     s = get_settings()
-    # One number belongs to one company in Janus (its webhooks can only be filed once).
-    owner = (
-        await db.execute(
-            text("SELECT * FROM public.whatsapp_number_for_phone(:p)"), {"p": data.phoneNumberId}
-        )
-    ).first()
-    if owner is not None and int(owner.tenant_id) != tenant_id:
-        raise ApiError(
-            "number_in_other_company",
-            "This number is already connected to another company in Janus. Disconnect it there "
-            "first.",
-            409,
-        )
     # The code is valid for a few minutes only (Embedded Signup → Implementation).
     token = await meta.exchange_code(s.meta_app_id, s.meta_secret, data.code)
+    phone_id = data.phoneNumberId
+    if phone_id is None:
+        phone_id = await _number_on_phone(db, data.wabaId, token)
+        await _free_number(db, actor, phone_id)
     await meta.request("POST", f"{data.wabaId}/subscribed_apps", token)
     phone = await meta.request(
         "GET",
-        data.phoneNumberId,
+        phone_id,
         token,
         params={"fields": "display_phone_number,verified_name,quality_rating"},
     )
     # Coexistence: Meta's session event says the number stays on the WhatsApp Business app
     # (FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING); Meta's own flag on the number confirms it.
-    coexistence = data.coexistence or await _on_business_app(data.phoneNumberId, token)
+    coexistence = data.coexistence or await _on_business_app(phone_id, token)
     pin = ""
     if not coexistence:
         # A Business app number is already registered and must never be registered again.
@@ -2023,14 +2046,14 @@ async def embedded_signup(
         try:
             await meta.request(
                 "POST",
-                f"{data.phoneNumberId}/register",
+                f"{phone_id}/register",
                 token,
                 payload={"messaging_product": "whatsapp", "pin": pin},
             )
         except ApiError as error:
             raise _register_error(error) from error
     row = await db.scalar(
-        select(WhatsAppConnection).where(WhatsAppConnection.phone_number_id == data.phoneNumberId)
+        select(WhatsAppConnection).where(WhatsAppConnection.phone_number_id == phone_id)
     )
     if row is not None:
         source = await db.get(SourceConnection, row.connection_id)
@@ -2053,7 +2076,7 @@ async def embedded_signup(
         row = WhatsAppConnection(
             tenant_id=tenant_id,
             connection_id=source.id,
-            phone_number_id=data.phoneNumberId,
+            phone_number_id=phone_id,
             is_default=not await db.scalar(
                 select(WhatsAppConnection.id).where(WhatsAppConnection.is_default.is_(True))
             ),
@@ -2077,6 +2100,9 @@ async def embedded_signup(
     row.verified_name = str(phone.get("verified_name", ""))[:200]
     row.quality_rating = str(phone.get("quality_rating", ""))[:20] or None
     source.status = "connected"
+    row.phone_sync, row.phone_sync_at = None, None
+    if coexistence:
+        phone_app.start(row)
     await db.flush()
     await link_plugin(db, row, source, actor.user.id)
     record(
@@ -2088,6 +2114,56 @@ async def embedded_signup(
         details={"connection_id": source.id, "coexistence": coexistence},
     )
     return await connection_out(db, row)
+
+
+async def _free_number(db: AsyncSession, actor: Actor, phone_id: str) -> None:
+    """One number belongs to one company in Janus (its webhooks can only be filed once)."""
+    from janus_api.plugins.service import check_number
+
+    await check_number(db, actor, phone_id)
+    owner = (
+        await db.execute(
+            text("SELECT * FROM public.whatsapp_number_for_phone(:p)"), {"p": phone_id}
+        )
+    ).first()
+    if owner is not None and int(owner.tenant_id) != actor.session.tenant_id:
+        raise ApiError(
+            "number_in_other_company",
+            "This number is already connected to another company in Janus. Disconnect it there "
+            "first.",
+            409,
+        )
+
+
+async def _number_on_phone(db: AsyncSession, waba_id: str, token: str) -> str:
+    """The number just shared, when Meta named only its account: the one on the WhatsApp Business
+    app that Janus does not have yet."""
+    listed = await meta.request(
+        "GET", f"{waba_id}/phone_numbers", token, params={"fields": "id,is_on_biz_app"}
+    )
+    data = listed.get("data")
+    ids = [
+        str(n["id"])
+        for n in (data if isinstance(data, list) else [])
+        if isinstance(n, dict) and n.get("id") and n.get("is_on_biz_app") is True
+    ]
+    working = set(
+        await db.scalars(
+            select(WhatsAppConnection.phone_number_id)
+            .join(SourceConnection, SourceConnection.id == WhatsAppConnection.connection_id)
+            .where(WhatsAppConnection.phone_number_id.in_(ids))
+            .where(SourceConnection.status == "connected")
+        )
+    )
+    new = [i for i in ids if i not in working] or ids
+    if len(new) != 1:
+        raise ApiError(
+            "number_unclear",
+            "Facebook did not say which number you chose. Connect again and pick the number in "
+            "the Facebook window.",
+            422,
+        )
+    return new[0]
 
 
 async def _on_business_app(phone_number_id: str, token: str) -> bool:

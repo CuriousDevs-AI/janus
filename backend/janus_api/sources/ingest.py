@@ -31,12 +31,12 @@ OWN_RECEIVER = frozenset({"google_sheets", "typeform"})
 FORM_PRESETS = frozenset({"exotel", "knowlarity", "ozonetel"})
 
 
-async def read_body(request: Request) -> bytes:
+async def read_body(request: Request, limit: int = MAX_PAYLOAD) -> bytes:
     body = bytearray()
     async for chunk in request.stream():
         body.extend(chunk)
-        if len(body) > MAX_PAYLOAD:
-            raise ApiError("payload_too_large", "Payload exceeds 256 KB.", 413)
+        if len(body) > limit:
+            raise ApiError("payload_too_large", f"Payload exceeds {limit // 1024} KB.", 413)
     return bytes(body)
 
 

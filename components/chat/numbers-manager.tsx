@@ -27,8 +27,25 @@ const CAN = {
 
 function statusBadge(n: WhatsAppConnection) {
   if (n.status === "disconnected") return <Badge variant="neutral">Disconnected</Badge>;
+  if (n.attention) return <Badge variant="warning">Needs attention</Badge>;
   if (n.status !== "connected") return <Badge variant="neutral">Verify callback</Badge>;
   return <Badge variant="success">Connected</Badge>;
+}
+
+/** Where the chats already on the phone are, for a number that stays on the WhatsApp Business app. */
+function pastChats(n: WhatsAppConnection): string {
+  switch (n.pastChats) {
+    case "asking":
+      return "Asking WhatsApp for your past chats…";
+    case "importing":
+      return `Past chats are coming in${n.pastChatsProgress ? ` (${n.pastChatsProgress}%)` : ""}. Only customers already in your CRM are added.`;
+    case "done":
+      return "Past chats with customers in your CRM are in Chats.";
+    case "off":
+      return "Past chats were not shared from the phone. New chats appear here as usual.";
+    default:
+      return "";
+  }
 }
 
 /** The company's numbers: which provider each is on, what Janus can do with it, its health,
@@ -118,6 +135,9 @@ export function NumbersManager({
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
+            {n.status === "connected" && pastChats(n) && (
+              <p className="mx-4 mb-3 text-xs text-muted-foreground">{pastChats(n)}</p>
+            )}
             {n.routingStatus === "not_routed" && (
               <div className="mx-4 mb-3 flex gap-2 border border-warning/40 bg-warning/5 p-3 text-xs">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" />

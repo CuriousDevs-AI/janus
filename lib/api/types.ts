@@ -214,6 +214,11 @@ export interface WhatsAppConnection {
   webhookVerifiedAt: string | null;
   verifyToken?: string | null;
   webhookRegistered?: boolean | null;
+  /** What someone must do about this number, in plain words ("" when nothing). */
+  attention?: string;
+  /** A number that stays on the phone: where its past chats are. */
+  pastChats?: "asking" | "importing" | "done" | "off" | "late" | null;
+  pastChatsProgress?: number | null;
 }
 export interface WhatsAppTemplate {
   name: string;

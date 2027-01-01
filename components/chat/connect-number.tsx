@@ -15,11 +15,13 @@ export type Way = "facebook" | "provider" | "meta" | "email";
 
 interface SignupConfig { enabled: boolean; appId: string; configId: string; graphVersion: string; limits?: string[] }
 
-/** Embedded Signup v4 session event (WA_EMBEDDED_SIGNUP), as Meta posts it to this window. */
+/** Embedded Signup session event (WA_EMBEDDED_SIGNUP), as Meta posts it to this window. Version 4
+ * names the account waba_id, version 5 messaging_account_ids; a number that stays on the phone may
+ * come without its own id, and Janus then asks Meta for it. */
 interface SignupEvent {
   type?: string;
   event?: string;
-  data?: { waba_id?: string; phone_number_id?: string; business_id?: string; current_step?: string; error_message?: string };
+  data?: { waba_id?: string; messaging_account_ids?: string[]; phone_number_id?: string; business_id?: string; current_step?: string; error_message?: string };
 }
 
 /** What each provider needs, in the words of its own dashboard (from its API docs). */
@@ -83,19 +85,21 @@ export function ConnectNumber({ onConnected, first, initialWay = "facebook", way
       // Meta's popup posts the chosen account and number to this window when it finishes.
       // FINISH: a number for the Cloud API; FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING: a number that
       // stays on the WhatsApp Business app (coexistence); CANCEL and ERROR say where and why.
-      const ids = new Promise<{ waba: string; phone: string; business?: string; coexistence: boolean }>((resolve, reject) => {
+      const ids = new Promise<{ waba: string; phone?: string; business?: string; coexistence: boolean }>((resolve, reject) => {
         const onMessage = (event: MessageEvent) => {
           if (!/^https:\/\/([a-z0-9-]+\.)?facebook\.com$/.test(event.origin)) return;
           let data: SignupEvent;
           try { data = typeof event.data === "string" ? JSON.parse(event.data) : event.data; } catch { return; }
           if (data?.type !== "WA_EMBEDDED_SIGNUP") return;
           window.removeEventListener("message", onMessage);
-          if (data.event?.startsWith("FINISH") && data.data?.waba_id && data.data?.phone_number_id) {
+          const onPhone = data.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING";
+          const waba = data.data?.waba_id ?? data.data?.messaging_account_ids?.[0];
+          if (data.event?.startsWith("FINISH") && waba && (data.data?.phone_number_id || onPhone)) {
             resolve({
-              waba: data.data.waba_id,
-              phone: data.data.phone_number_id,
-              business: data.data.business_id,
-              coexistence: data.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING",
+              waba,
+              phone: data.data?.phone_number_id,
+              business: data.data?.business_id,
+              coexistence: onPhone,
             });
           } else if (data.event === "ERROR") {
             reject(new Error(`Facebook reported a problem: ${data.data?.error_message || "the sign-up did not finish"}. Nothing was connected.`));
@@ -124,7 +128,7 @@ export function ConnectNumber({ onConnected, first, initialWay = "facebook", way
         body: JSON.stringify({
           code,
           wabaId: waba,
-          phoneNumberId: phone,
+          ...(phone ? { phoneNumberId: phone } : {}),
           coexistence: coexistence || coexist,
           label,
           ...(business && /^[0-9]{1,40}$/.test(business) ? { businessId: business } : {}),

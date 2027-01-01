@@ -349,6 +349,7 @@ WORDS: dict[str, str] = {
     "channel.template.submitted": "Sent a template for approval",
     "channel.templates.synced": "Refreshed templates from the provider",
     "chat.started": "Started a chat",
+    "whatsapp.account_news": "Meta sent news about a WhatsApp account",
     "whatsapp.automation_message": "An automatic chat message went out",
     "whatsapp.configured": "Set up WhatsApp",
     "whatsapp.conversation_assigned": "Assigned a chat",

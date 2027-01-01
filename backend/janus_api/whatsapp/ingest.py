@@ -19,12 +19,13 @@ from janus_api.crm.models import Contact, Lead
 from janus_api.crm.service import capture, normalize_phone
 from janus_api.org.service import active_member
 from janus_api.plugins.providers import meta_chat, meta_graph
-from janus_api.sources.ingest import parse_json, read_body, store_event
+from janus_api.plugins.providers.meta_webhook import MAX_BODY
+from janus_api.sources.ingest import MAX_PAYLOAD, parse_json, read_body, store_event
 from janus_api.sources.models import IngestReceipt, RawEvent, SourceConnection
-from janus_api.whatsapp import automation, providers
+from janus_api.whatsapp import automation, phone_app, providers
 from janus_api.whatsapp.models import ChatMedia, Message, WhatsAppConnection
 from janus_api.whatsapp.providers import email as email_provider
-from janus_api.whatsapp.providers.cloud import parse_cloud_webhook
+from janus_api.whatsapp.providers.cloud import NUMBER_FIELDS, parse_cloud_webhook
 from janus_api.whatsapp.routing import (
     CLOSED_STAGES,
     answered,
@@ -92,7 +93,7 @@ async def receive(db: AsyncSession, key: str, request: Request) -> None:
     if account.channel == "email":
         await receive_email(db, source, account, request)
         return
-    body = await read_body(request)
+    body = await read_body(request, MAX_BODY if account.provider == "meta" else MAX_PAYLOAD)
     headers = {k.lower(): v for k, v in request.headers.items()}
     values = providers.get(account.provider).inbound(providers.account_for(account), body, headers)
     if source.status != "connected":
@@ -188,7 +189,7 @@ async def verify_app(request: Request) -> str:
 async def receive_app(db: AsyncSession, request: Request) -> None:
     """One callback for every company connected through our Meta app (Embedded Signup). The
     signature is our app's; each change is filed under the company that owns its number."""
-    body = await read_body(request)
+    body = await read_body(request, MAX_BODY)
     secret = get_settings().meta_secret
     if not secret:
         raise ApiError("embedded_signup_unavailable", "Meta app is not configured.", 503)
@@ -226,39 +227,62 @@ async def file_app_payload(db: AsyncSession, payload: dict[str, Any]) -> None:
 
 
 async def _file_account_news(db: AsyncSession, payload: dict[str, Any]) -> None:
-    """Template approvals, rejections and quality name only the WhatsApp Business Account (the
-    entry's id): each company with a number on it gets them."""
+    """News about the account itself, and template approvals, rejections and quality, name only the
+    WhatsApp Business Account: each company with a number on it gets them."""
     from janus_api.channels.webhooks import route_webhook_change
 
     entries = payload.get("entry")
     for entry in entries if isinstance(entries, list) else []:
         changes = entry.get("changes") if isinstance(entry, dict) else None
         news = [
-            (str(change.get("field")), change["value"])
+            (
+                str(change.get("field")),
+                change["value"],
+                phone_app.account_of(entry, change["value"])
+                if change.get("field") == "account_update"
+                else str(entry.get("id")),
+            )
             for change in (changes if isinstance(changes, list) else [])
             if isinstance(change, dict)
-            and change.get("field") not in ("messages", "smb_message_echoes")
+            and change.get("field") not in NUMBER_FIELDS
             and isinstance(change.get("value"), dict)
             and "metadata" not in change["value"]
         ]
-        if not news:
-            continue
-        owners = (
-            await db.execute(
-                text("SELECT * FROM public.whatsapp_accounts_of(:w)"), {"w": str(entry.get("id"))}
-            )
-        ).all()
-        for owner in owners:
-            await set_context(db, tenant_id=int(owner.tenant_id))
-            for field, value in news:
-                await route_webhook_change(db, int(owner.tenant_id), field, value)
-            await db.flush()
+        for field, value, waba_id in news:
+            owners = (
+                await db.execute(
+                    text("SELECT * FROM public.whatsapp_accounts_of(:w)"), {"w": waba_id}
+                )
+            ).all()
+            for owner in owners:
+                tenant_id = int(owner.tenant_id)
+                await set_context(db, tenant_id=tenant_id)
+                if field == "account_update":
+                    await phone_app.apply_account_update(
+                        db, tenant_id, waba_id, value, entry.get("time")
+                    )
+                else:
+                    await route_webhook_change(db, tenant_id, field, value)
+                await db.flush()
 
 
 async def store_values(
     db: AsyncSession, source: SourceConnection, values: list[tuple[str, dict[str, Any]]]
 ) -> None:
     for field, value in values:
+        if field in ("history", "smb_app_state_sync", "account_update"):
+            number = (
+                await db.scalars(
+                    select(WhatsAppConnection).where(WhatsAppConnection.connection_id == source.id)
+                )
+            ).one()
+            if field == "history":
+                await phone_app.apply_history(db, number, value)
+            elif field == "smb_app_state_sync":
+                await phone_app.apply_contacts(db, source.tenant_id, value)
+            else:
+                await phone_app.apply_account_update(db, source.tenant_id, number.waba_id, value)
+            continue
         if field not in ("messages", "smb_message_echoes"):
             from janus_api.channels.webhooks import route_webhook_change
 
@@ -828,13 +852,16 @@ async def apply_status(db: AsyncSession, connection_id: int, item: dict[str, obj
     if status not in {"sent", "delivered", "read", "failed"}:
         return
     callback = item.get("biz_opaque_callback_data")
+    # A provider that answered the send with an id of its own (Gupshup) names it here.
+    sent_as = item.get("sent_as")
+    ids = [i for i in (item["id"], sent_as) if isinstance(i, str) and i]
     query = select(Message).where(
         Message.connection_id == connection_id, Message.direction == "outbound"
     )
     if isinstance(callback, str) and callback:
         query = query.where(Message.callback_token == callback)
     else:
-        query = query.where(Message.provider_id == item["id"])
+        query = query.where(Message.provider_id.in_(ids))
     message = await db.scalar(query.with_for_update())
     if message is None:  # Messages sent outside Janus are not part of our outbox.
         return
@@ -842,7 +869,7 @@ async def apply_status(db: AsyncSession, connection_id: int, item: dict[str, obj
     if (
         message.provider_id
         and not message.provider_id.startswith("local:")
-        and message.provider_id != item["id"]
+        and message.provider_id not in ids
     ):
         raise ProcessingError("whatsapp_message_id_conflict")
     recipient = item.get("recipient_id")

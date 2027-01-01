@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -66,6 +67,10 @@ class WhatsAppConnection(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # The plugin account (0152). Its first route's CRM is mirrored into crm_id above.
     plugin_connection_id: Mapped[int | None] = mapped_column(BigInteger)
+    # A number that stays on the phone (0578): how far asking Meta for its contacts and past
+    # chats is, and when the worker tries next (whatsapp/phone_app.py).
+    phone_sync: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    phone_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Conversation(Base):

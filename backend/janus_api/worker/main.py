@@ -46,6 +46,7 @@ from janus_api.plugins.pulls import pull_once
 from janus_api.portfolio.alerts import add_owner_defaults
 from janus_api.portfolio.alerts import run_once as alert_once
 from janus_api.portfolio.digest import run_once as digest_once
+from janus_api.whatsapp.phone_app import sync_once as phone_sync_once
 from janus_api.whatsapp.worker import (
     fetch_media_once,
     prune_events,
@@ -74,6 +75,8 @@ LANES: dict[str, list[tuple[str, Job]]] = {
         ("morning_summary", morning_once),
         # Meta sign-ins checked about twice a day each (revoked or expiring: needs attention).
         ("meta_check", meta_check_once),
+        # Numbers that stay on the phone: Meta must be asked for their chats within 24 hours.
+        ("whatsapp_phone_sync", phone_sync_once),
         ("notification_push", notification_push_once),
     ],
     # Workflow runs (and their waits) in their own lane, so a slow report never delays them.

@@ -431,7 +431,10 @@ class Gupshup:
             for status in value.get("statuses", []) or []:
                 if isinstance(status, dict):
                     status["timestamp"] = seconds(status.get("timestamp"))
+                    # Sending answered with Gupshup's own id; the update names it as gs_id, and
+                    # WhatsApp's id beside it (none when Gupshup itself could not send).
                     status.setdefault("id", status.get("gs_id"))
+                    status["sent_as"] = status.get("gs_id")
         return values
 
 
@@ -771,6 +774,8 @@ class DoubleTick:
                         str(message.get("fileName") or ""),
                     )
                 )
+            elif kind == "location":
+                item.update({"type": "location", "location": message})
             else:
                 item.update(
                     {"type": "text", "text": {"body": str(message.get("text") or f"[{kind}]")}}

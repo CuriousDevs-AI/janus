@@ -1032,3 +1032,233 @@ def test_setup_command_runs_on_its_own() -> None:
     assert (
         "Shopify and WooCommerce" in done.stdout and "/v1/ingest/meta/data-deletion" in done.stdout
     )
+
+
+async def test_a_number_on_the_phone_shares_its_past_and_says_when_it_stops(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    meta_app: None,
+    monkeypatch: pytest.MonkeyPatch,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    """A number that stays on the WhatsApp Business app: found when Meta names only its account,
+    asked for its contacts and chats within 24 hours, and its chats kept only for customers."""
+    from janus_api.whatsapp import meta
+    from janus_api.whatsapp.phone_app import sync_once
+
+    asked: list[str] = []
+    meta_down = True
+
+    async def fake(method: str, path: str, token: str, **kwargs: Any) -> dict[str, Any]:
+        if path.endswith("/phone_numbers"):
+            return {
+                "data": [
+                    {"id": "104440001", "is_on_biz_app": False},
+                    {"id": "104440002", "is_on_biz_app": True},
+                ]
+            }
+        if path.endswith("/smb_app_data"):
+            assert path == "104440002/smb_app_data" and token == "business-token"
+            if meta_down:
+                raise ApiError("meta_unknown_result", "No answer", 502)
+            asked.append(kwargs["payload"]["sync_type"])
+            return {"messaging_product": "whatsapp", "request_id": "r1"}
+        assert not path.endswith("/register")
+        return {"display_phone_number": "+91 98765 44444", "verified_name": "Shop"}
+
+    async def exchange(app_id: str, secret: str, code: str) -> str:
+        return "business-token"
+
+    monkeypatch.setattr(meta, "request", fake)
+    monkeypatch.setattr(meta, "exchange_code", exchange)
+    owner = await signup(client, mailbox)
+    customer = await client.post(
+        "/v1/leads",
+        headers={**owner.headers, "Idempotency-Key": "meera-lead"},
+        json={"name": "Meera", "phone": "+919833300001", "source": "manual"},
+    )
+    assert customer.status_code == 201, customer.text
+    made = await client.post(
+        "/v1/whatsapp/embedded-signup",
+        headers=owner.headers,
+        json={"code": "one-time-code-xyz", "wabaId": "105554400", "coexistence": True},
+    )
+    assert made.status_code == 201, made.text
+    assert made.json()["phoneNumberId"] == "104440002"
+    assert made.json()["pastChats"] == "asking"
+
+    async def number() -> dict[str, Any]:
+        listed = await client.get("/v1/whatsapp/numbers", headers=owner.headers)
+        assert listed.status_code == 200, listed.text
+        row: dict[str, Any] = listed.json()[0]
+        return row
+
+    async def due() -> None:
+        async with admin_engine.begin() as db:
+            await db.execute(text("UPDATE whatsapp_connections SET phone_sync_at = now()"))
+
+    # Meta does not answer: tried again later, then asked once for each, in order.
+    assert await sync_once(worker)
+    assert not await sync_once(worker) and asked == []
+    meta_down = False
+    await due()
+    assert await sync_once(worker)
+    assert asked == ["smb_app_state_sync", "history"]
+    assert not await sync_once(worker)
+    assert (await number())["pastChats"] == "importing"
+
+    async def change(field: str, value: dict[str, Any], entry: str = "105554400") -> None:
+        answer = await deliver(
+            client,
+            {
+                "object": "whatsapp_business_account",
+                "entry": [
+                    {
+                        "id": entry,
+                        "time": int(time.time()) + 5,
+                        "changes": [{"field": field, "value": value}],
+                    }
+                ],
+            },
+        )
+        assert answer.status_code == 200, answer.text
+
+    about = {"display_phone_number": "919876544444", "phone_number_id": "104440002"}
+
+    def said(ident: str, sender: str, words: str, ago: int, **extra: Any) -> dict[str, Any]:
+        return {
+            "id": ident,
+            "from": sender,
+            "timestamp": str(int(time.time()) - ago),
+            "type": "text",
+            "text": {"body": words},
+            **extra,
+        }
+
+    async def history(progress: int, threads: list[dict[str, Any]]) -> None:
+        piece = {"metadata": {"phase": 0, "chunk_order": 1, "progress": progress}}
+        await change("history", {"metadata": about, "history": [{**piece, "threads": threads}]})
+
+    photo = {"type": "media_placeholder", "text": None}
+    chats = [
+        {
+            "id": "919833300001",
+            "messages": [
+                said("h1", "919833300001", "Do you have blue?", 9000),
+                said("h2", "919876544444", "Yes", 8000, history_context={"status": "READ"}),
+                said("h3", "919833300001", "", 7000, **photo),
+            ],
+        },
+        {"id": "919833309999", "messages": [said("h9", "919833309999", "Dinner?", 100)]},
+    ]
+    await history(60, chats)
+    await history(60, chats)  # Meta sends a piece twice: kept once.
+    assert (await number())["pastChatsProgress"] == 60
+    image = {"type": "image", "image": {"id": "77", "mime_type": "image/jpeg", "caption": "This"}}
+    await history(
+        100,
+        [{"id": "919833300001", "messages": [said("h3", "919833300001", "", 7000, **image)]}],
+    )
+    assert (await number())["pastChats"] == "done"
+    listed = (await client.get("/v1/whatsapp/conversations", headers=owner.headers)).json()
+    assert [c["name"] for c in listed] == ["Meera"]  # Not the family chat.
+    assert listed[0]["unreadCount"] == 0
+    rows = (
+        await client.get(
+            f"/v1/whatsapp/conversations/{listed[0]['id']}/messages", headers=owner.headers
+        )
+    ).json()
+    assert [(r["direction"], r["kind"], r["status"]) for r in rows] == [
+        ("inbound", "text", "received"),
+        ("outbound", "text", "read"),
+        ("inbound", "image", "received"),
+    ]
+    async with admin_engine.connect() as db:
+        assert await db.scalar(text("SELECT count(*) FROM leads")) == 1
+        assert await db.scalar(text("SELECT count(*) FROM contacts")) == 1
+
+    # The address book names a customer who has no name; nobody is added from it.
+    async with admin_engine.begin() as db:
+        await db.execute(text("UPDATE contacts SET name = ''"))
+    book = [
+        {
+            "type": "contact",
+            "action": "add",
+            "contact": {"full_name": name, "phone_number": phone},
+        }
+        for name, phone in (("Meera Shah", "919833300001"), ("Mummy", "919833309999"))
+    ]
+    await change("smb_app_state_sync", {"metadata": about, "state_sync": book})
+    async with admin_engine.connect() as db:
+        assert (await db.scalars(text("SELECT name FROM contacts"))).all() == ["Meera Shah"]
+
+    # Disconnected on the phone: the number says so, and sending is refused in plain words.
+    # Partner events carry the partner's own id on the entry.
+    info = {"waba_id": "105554400", "owner_business_id": "1"}
+    other = {"event": "PARTNER_REMOVED", "waba_info": {**info, "waba_id": "999"}}
+    await change("account_update", other, entry="2949")
+    assert (await number())["attention"] == ""
+    await change("account_update", {"event": "ACCOUNT_RESTRICTION", "restriction_info": []})
+    row = await number()
+    assert row["status"] == "connected" and "restricted" in row["attention"]
+    await change("account_update", {"event": "ACCOUNT_OFFBOARDED"})
+    assert (await number())["status"] == "available"
+    await change("account_update", {"event": "ACCOUNT_RECONNECTED"})
+    row = await number()
+    assert row["status"] == "connected" and row["attention"] == ""
+    async with admin_engine.connect() as db:
+        assert await db.scalar(text("SELECT last_error FROM plugin_connections")) is None
+    await change("account_update", {"event": "PARTNER_REMOVED", "waba_info": info}, entry="2949")
+    row = await number()
+    assert row["status"] == "available" and "Connect it again" in row["attention"]
+    plugins = (await client.get("/v1/plugins/connections", headers=owner.headers)).json()
+    assert "Connect it again" in json.dumps(plugins)
+    refused = await client.post(
+        f"/v1/whatsapp/conversations/{listed[0]['id']}/messages",
+        headers={**owner.headers, "Idempotency-Key": "after-removal"},
+        json={"kind": "text", "body": "Hello"},
+    )
+    assert refused.status_code == 409 and "Plugins" in refused.json()["error"]["message"]
+
+
+async def test_meta_never_takes_the_request_for_past_chats(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    meta_app: None,
+    monkeypatch: pytest.MonkeyPatch,
+    worker: async_sessionmaker[AsyncSession],
+    admin_engine: AsyncEngine,
+) -> None:
+    from janus_api.whatsapp import meta
+    from janus_api.whatsapp.phone_app import sync_once
+
+    async def fake(method: str, path: str, token: str, **kwargs: Any) -> dict[str, Any]:
+        if path.endswith("/smb_app_data"):
+            raise ApiError("meta_100", "Refused", 422)
+        return {"display_phone_number": "+91 98765 44444", "is_on_biz_app": True}
+
+    async def exchange(app_id: str, secret: str, code: str) -> str:
+        return "business-token"
+
+    monkeypatch.setattr(meta, "request", fake)
+    monkeypatch.setattr(meta, "exchange_code", exchange)
+    owner = await signup(client, mailbox)
+    made = await client.post(
+        "/v1/whatsapp/embedded-signup",
+        headers=owner.headers,
+        json={"code": "one-time-code-xyz", "wabaId": "105554400", "phoneNumberId": "104440002"},
+    )
+    assert made.status_code == 201, made.text
+    assert await sync_once(worker)
+    async with admin_engine.begin() as db:
+        await db.execute(
+            text(
+                "UPDATE whatsapp_connections SET phone_sync_at = now(), phone_sync = "
+                "jsonb_set(phone_sync, '{since}', to_jsonb((now() - interval '25 hours')::text))"
+            )
+        )
+    assert await sync_once(worker)
+    assert not await sync_once(worker)
+    row = (await client.get("/v1/whatsapp/numbers", headers=owner.headers)).json()[0]
+    assert row["pastChats"] == "late" and "within 24 hours" in row["attention"]

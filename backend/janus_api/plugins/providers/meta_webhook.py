@@ -30,8 +30,8 @@ from janus_api.plugins.providers.meta_graph import as_dict
 from janus_api.sources.ingest import parse_json
 from janus_api.sources.models import SourceConnection
 
-# Meta batches up to 1000 changes in one delivery.
-MAX_BODY = 2 * 1024 * 1024
+# Meta batches up to 1000 changes in one delivery, and WhatsApp's past chats come in big pieces.
+MAX_BODY = 4 * 1024 * 1024
 
 
 def verify(request: Request) -> str:

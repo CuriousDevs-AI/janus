@@ -11,10 +11,15 @@ from janus_api.whatsapp import meta
 from janus_api.whatsapp.providers.base import ALL, Account, Health, Sent, Upload
 from janus_api.whatsapp.schemas import TemplateOut
 
-# Webhook fields we act on: customer messages and statuses, phone-app echoes, template news.
+# Webhook fields we act on: customer messages and statuses, what the phone app sends and had,
+# news about the account and its templates.
+NUMBER_FIELDS = {"messages", "smb_message_echoes", "history", "smb_app_state_sync"}
 FIELDS = {
     "messages",
     "smb_message_echoes",
+    "history",
+    "smb_app_state_sync",
+    "account_update",
     "message_template_status_update",
     "message_template_quality_update",
     "template_category_update",
@@ -41,7 +46,7 @@ def parse_cloud_webhook(
             if not isinstance(value, dict):
                 continue
             field = str(change["field"])
-            if field in ("messages", "smb_message_echoes"):
+            if field in NUMBER_FIELDS:
                 metadata = value.get("metadata")
                 if not isinstance(metadata, dict) or (
                     phone_id and metadata.get("phone_number_id") != phone_id

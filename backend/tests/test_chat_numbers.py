@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from time import time
 from typing import Any
 
@@ -336,6 +337,24 @@ def bsp_http(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             return {"message": {"id": "wati-msg-1"}}
         if "wati.io" in url and url.endswith("/messageTemplates/send"):
             return {"success": True, "errors": []}
+        if "gupshup.io" in url and url.endswith("/template/list"):
+            return {
+                "status": "success",
+                "templates": [
+                    {
+                        "elementName": "order_update",
+                        "languageCode": "en",
+                        "data": "Hi {{1}}, order {{2}} is ready",
+                        "status": "APPROVED",
+                    }
+                ],
+            }
+        if "gupshup.io" in url and url.endswith("/v3/message"):
+            return {"messages": [{"id": "gs-77"}], "messaging_product": "whatsapp"}
+        if url.endswith("/v2/templates"):
+            return []
+        if "aisensy.com" in url and url.endswith("/messages"):
+            return {"messages": [{"id": "wamid.aisensy-1"}]}
         return {}
 
     monkeypatch.setattr(bsp, "call", fake_call)
@@ -527,3 +546,222 @@ async def test_numbers_on_other_providers_send_and_receive(
         json={"kind": "text", "body": "Yes"},
     )
     assert refused.status_code == 422 and refused.json()["error"]["code"] == "provider_unsupported"
+
+
+async def _chat(client: httpx.AsyncClient, owner: Account, number_id: str) -> dict[str, Any]:
+    listed = await client.get(
+        f"/v1/whatsapp/conversations?number_id={number_id}", headers=owner.headers
+    )
+    row: dict[str, Any] = listed.json()[0]
+    return row
+
+
+async def _last(client: httpx.AsyncClient, owner: Account, chat_id: str) -> dict[str, Any]:
+    listed = await client.get(
+        f"/v1/whatsapp/conversations/{chat_id}/messages", headers=owner.headers
+    )
+    row: dict[str, Any] = listed.json()[-1]
+    return row
+
+
+async def _reply(client: httpx.AsyncClient, owner: Account, chat_id: str, key: str) -> None:
+    sent = await client.post(
+        f"/v1/whatsapp/conversations/{chat_id}/messages",
+        headers={**owner.headers, "Idempotency-Key": key},
+        json={"kind": "text", "body": "Hello from Janus"},
+    )
+    assert sent.status_code == 202, sent.text
+
+
+async def test_gupshup_number(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    graph: dict[str, Any],
+    bsp_http: list[dict[str, Any]],
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Shapes from partner-docs.gupshup.io (v3 message, subscription, template list, events)."""
+    owner = await signup(client, mailbox)
+    connect = {"provider": "gupshup", "apiKey": "sk_gupshup_key", "phone": "9876500003"}
+    unnamed = await _connect(client, owner, connect)
+    assert unnamed.json()["error"]["code"] == "provider_config_missing"
+    made = await _connect(client, owner, {**connect, "appId": "app-1"})
+    assert made.status_code == 201, made.text
+    number = made.json()
+    assert number["webhookRegistered"]
+    base = "https://partner.gupshup.io/partner/app/app-1"
+    hook = next(c for c in bsp_http if c["url"] == f"{base}/subscription")
+    assert hook["data"]["url"] == number["callbackUrl"] and hook["data"]["version"] == "3"
+    assert hook["headers"]["Authorization"] == "sk_gupshup_key"
+    secret = json.loads(hook["data"]["meta"])
+    path = httpx.URL(number["callbackUrl"]).path
+
+    def event(value: dict[str, Any]) -> dict[str, Any]:
+        value = {"messaging_product": "whatsapp", "metadata": {"phone_number_id": "9"}, **value}
+        return {
+            "object": "whatsapp_business_account",
+            "gs_app_id": "app-1",
+            "entry": [{"id": "1", "changes": [{"field": "messages", "value": value}]}],
+        }
+
+    hello = event(
+        {
+            "contacts": [{"profile": {"name": "Ravi"}, "wa_id": "919833300003"}],
+            "messages": [
+                {
+                    "from": "919833300003",
+                    "id": "wamid.gs-in",
+                    "timestamp": str(int(time())),
+                    "type": "text",
+                    "text": {"body": "Price?"},
+                }
+            ],
+        }
+    )
+    assert (await client.post(path, json=hello)).status_code == 401
+    assert (await client.post(path, json=hello, headers=secret)).status_code == 200
+    assert await ingest_once(worker)
+    chat = await _chat(client, owner, number["id"])
+    assert chat["name"] == "Ravi" and chat["lastMessageBody"] == "Price?"
+    await _reply(client, owner, chat["id"], "gupshup-reply")
+    assert await send_once(worker)
+    assert bsp_http[-1]["url"] == f"{base}/v3/message"
+    assert bsp_http[-1]["json_body"]["text"]["body"] == "Hello from Janus"
+
+    # The send answered with Gupshup's id; updates name it as gs_id beside WhatsApp's own id.
+    for status in ("delivered", "read"):
+        update = event(
+            {
+                "statuses": [
+                    {
+                        "gs_id": "gs-77",
+                        "id": "wamid.gs-out",
+                        "recipient_id": "919833300003",
+                        "status": status,
+                        "timestamp": str(int(time())),
+                    }
+                ]
+            }
+        )
+        assert (await client.post(path, json=update, headers=secret)).status_code == 200
+        assert await ingest_once(worker)
+        assert (await _last(client, owner, chat["id"]))["status"] == status
+
+
+async def test_doubletick_number(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    graph: dict[str, Any],
+    bsp_http: list[dict[str, Any]],
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    """Shapes from docs.doubletick.io (text, webhook register, messaging webhooks)."""
+    owner = await signup(client, mailbox)
+    made = await _connect(
+        client,
+        owner,
+        {"provider": "doubletick", "apiKey": "doubletick-key", "phone": "9876500004"},
+    )
+    assert made.status_code == 201, made.text
+    number = made.json()
+    hook = next(c for c in bsp_http if c["url"].endswith("/v2/webhook/register"))["json_body"]
+    assert hook["url"] == number["callbackUrl"] and hook["wabaNumbers"] == ["919876500004"]
+    assert hook["webhookEvents"] == ["MESSAGE_RECEIVED", "MESSAGE_STATUS_UPDATE"]
+    path, secret = httpx.URL(number["callbackUrl"]).path, hook["headers"]
+    moment = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    def received(ident: str, message: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "to": "919876500004",
+            "from": "919833300004",
+            "messageId": ident,
+            "dtMessageId": f"dt-{ident}",
+            "receivedAt": moment,
+            "contact": {"name": "Sana"},
+            "integrationType": "WHATSAPP",
+            "message": message,
+        }
+
+    hello = received("wamid.dt-1", {"type": "TEXT", "text": "Is it open?"})
+    assert (await client.post(path, json=hello)).status_code == 401
+    assert (await client.post(path, json=hello, headers=secret)).status_code == 200
+    place = {"type": "LOCATION", "latitude": 28.6, "longitude": 77.2, "name": "Shop"}
+    sent = await client.post(path, json=received("wamid.dt-2", place), headers=secret)
+    assert sent.status_code == 200
+    while await ingest_once(worker):
+        pass
+    chat = await _chat(client, owner, number["id"])
+    assert chat["name"] == "Sana"
+    last = await _last(client, owner, chat["id"])
+    assert last["kind"] == "location" and last["body"] == "Shop\n28.6,77.2"
+    await _reply(client, owner, chat["id"], "doubletick-reply")
+    assert await send_once(worker)
+    body = bsp_http[-1]["json_body"]
+    assert bsp_http[-1]["url"] == "https://public.doubletick.io/whatsapp/message/text"
+    assert body["content"] == {"text": "Hello from Janus"} and body["to"] == "919833300004"
+    update = {
+        "messageId": body["messageId"],
+        "to": "919833300004",
+        "wabaNumber": "+919876500004",
+        "status": "DELIVERED",
+        "statusTimestamp": moment,
+    }
+    assert (await client.post(path, json=update, headers=secret)).status_code == 200
+    assert await ingest_once(worker)
+    assert (await _last(client, owner, chat["id"]))["status"] == "delivered"
+
+
+async def test_aisensy_number(
+    client: httpx.AsyncClient,
+    mailbox: Mailbox,
+    graph: dict[str, Any],
+    bsp_http: list[dict[str, Any]],
+    worker: async_sessionmaker[AsyncSession],
+) -> None:
+    """AiSensy's Project API has no public reference; this holds Janus to the shapes it was
+    built for."""
+    owner = await signup(client, mailbox)
+    secret = "aisensy-shared-secret"
+    made = await _connect(
+        client,
+        owner,
+        {
+            "provider": "aisensy",
+            "apiKey": "aisensy-password",
+            "phone": "9876500005",
+            "appId": "project-1",
+            "webhookSecret": secret,
+        },
+    )
+    assert made.status_code == 201, made.text
+    number = made.json()
+    path = httpx.URL(number["callbackUrl"]).path
+
+    async def event(topic: str, message: dict[str, Any], key: str = secret) -> int:
+        body = json.dumps(
+            {"topic": topic, "created_at": int(time() * 1000), "data": {"message": message}}
+        ).encode()
+        signature = hmac.new(key.encode(), body, hashlib.sha256).hexdigest()
+        answer = await client.post(path, content=body, headers={"X-AiSensy-Signature": signature})
+        return answer.status_code
+
+    hello = {
+        "messageId": "wamid.ai-in",
+        "phone_number": "919833300005",
+        "userName": "Dev",
+        "message_type": "TEXT",
+        "message_content": {"text": "Demo please"},
+    }
+    assert await event("message.sender.user", hello, "wrong") == 401
+    assert await event("message.sender.user", hello) == 200
+    assert await ingest_once(worker)
+    chat = await _chat(client, owner, number["id"])
+    assert chat["name"] == "Dev" and chat["lastMessageBody"] == "Demo please"
+    await _reply(client, owner, chat["id"], "aisensy-reply")
+    assert await send_once(worker)
+    assert bsp_http[-1]["url"].endswith("/project/project-1/messages")
+    assert bsp_http[-1]["headers"]["X-AiSensy-Project-API-Pwd"] == "aisensy-password"
+    update = {"messageId": "wamid.aisensy-1", "status": "READ"}
+    assert await event("message.status.updated", update) == 200
+    assert await ingest_once(worker)
+    assert (await _last(client, owner, chat["id"]))["status"] == "read"

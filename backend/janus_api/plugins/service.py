@@ -147,7 +147,10 @@ async def sync_number(db: AsyncSession, row: WhatsAppConnection) -> None:
         route.updated_at = now()
     source = await db.get(SourceConnection, row.connection_id)
     if source is not None:
+        before = plugin.status
         plugin.status = _status_from_source(source.status, chat=True)
+        if before == "needs_attention" and plugin.status == "connected":
+            plugin.last_error = plugin.last_error_at = None  # What was wrong is over.
     plugin.updated_at = now()
 
 
@@ -497,7 +500,9 @@ def _health(
         number.webhook_verified_at is None or plugin.status != "connected"
     ):
         reasons.append(
-            "Waiting for the provider's first check: finish the webhook step for this number."
+            plugin.last_error
+            if number.channel == "whatsapp" and number.webhook_verified_at and plugin.last_error
+            else "Waiting for the provider's first check: finish the webhook step for this number."
             if number.channel == "whatsapp"
             else "Waiting for the first forwarded email: set the forward in your mailbox."
         )

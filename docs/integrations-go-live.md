@@ -44,7 +44,9 @@ One Meta app does all four. Only the owner of the Meta business can do these ste
    - WhatsApp Embedded Signup → `JANUS_META_ES_CONFIG_ID`
 5. Paste the redirect, deauthorize and data deletion addresses the setup command prints.
 6. Webhooks: run the setup command with `--register` for the Page. Instagram and WhatsApp can only be
-   set in the App Dashboard; the command prints the address and fields.
+   set in the App Dashboard; the command prints the address and fields. For WhatsApp tick every
+   field it lists: `account_update` tells Janus when a customer disconnects, and `history` and
+   `smb_app_state_sync` bring the past chats of a number that stays on the phone.
 7. **Test before review**: people with a role on the app (admin, developer, tester) can connect their
    own Page, Instagram account and number straight away.
    - Lead form: use Meta's Lead Ads Testing Tool; the lead appears in the CRM.
