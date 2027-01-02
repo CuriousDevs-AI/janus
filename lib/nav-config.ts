@@ -326,7 +326,7 @@ const moduleNavSections: Record<Exclude<WorkspaceId, "portfolio" | "business" | 
       { label: "CTC & Salary Structure", href: "/workspace/hr-people?view=ctc", icon: Calculator, requiredPermission: "hr:manage" },
       { label: "Loans & Advances", href: "/workspace/hr-people?view=loans", icon: CreditCard, requiredPermission: "hr:read" },
       { label: "HR Reports", href: "/workspace/hr-people?view=reports", icon: FileText, requiredPermission: "hr:read" },
-      { label: "HR Compliance", href: "/workspace/hr-people?view=compliance", icon: ShieldCheck, requiredPermission: "hr:read" },
+      { label: "HR Compliance", href: "/workspace/hr-people?view=compliance", icon: ShieldCheck, requiredPermission: "hr:manage" },
       { label: "PF, ESI & Challans", href: "/workspace/hr-people?view=statutory", icon: FileCheck2, requiredPermission: "hr:manage" },
     ] },
     aiAutomationSection("hr-people"),

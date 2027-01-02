@@ -157,6 +157,14 @@ FilingKey = Annotated[str, Path(pattern=r"^(pf|esi|tds|ptka|ptmh)_20[0-9]{2}-(0[
 
 
 @router.get(
+    "/statutory/filings", response_model=schemas.StatutoryFilingsOut, dependencies=SAME_SESSION
+)
+async def recent_filings(actor: Manage, db: Db) -> schemas.StatutoryFilingsOut:
+    """The last year's payroll filings: what is due, late and done."""
+    return await statutory.recent(db, actor)
+
+
+@router.get(
     "/statutory/{month}", response_model=schemas.StatutoryMonthOut, dependencies=SAME_SESSION
 )
 async def statutory_month(month: Month, actor: Manage, db: Db) -> schemas.StatutoryMonthOut:

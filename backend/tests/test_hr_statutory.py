@@ -1,5 +1,7 @@
 """What a month's payroll owes the government, and recording its filings in the one register."""
 
+from datetime import date, timedelta
+
 import httpx
 
 from tests.conftest import Mailbox
@@ -94,3 +96,33 @@ async def test_a_filing_is_filed_only_once_someone_records_it(
         f"/v1/hr/statutory/filings/gstr1_{MONTH}", headers=owner.headers, json=body
     )
     assert wrong.status_code == 422
+
+
+async def test_the_years_list_has_what_is_due_and_what_was_recorded(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner, _, asha, _ = await _company(client, mailbox)
+    url = "/v1/hr/statutory/filings"
+    assert (await client.get(url, headers=asha)).status_code == 403
+
+    async def rows() -> tuple[dict[str, dict], list[str]]:
+        found = (await client.get(url, headers=owner.headers)).json()
+        return {x["key"]: x for x in found["filings"]}, found["lockedMonths"]
+
+    found, locked = await rows()
+    now, older = f"{date.today():%Y-%m}", f"{LAST - timedelta(days=40):%Y-%m}"
+    # Only the month just over and this one: Janus cannot tell what an earlier month owed.
+    assert {x["month"] for x in found.values()} == {MONTH, now} and locked == []
+    month = await _month(client, owner.headers)
+    assert found[f"pf_{MONTH}"] == next(x for x in month["filings"] if x["key"] == f"pf_{MONTH}")
+    for step in ("start", "submit", "approve", "lock"):
+        assert (await _step(client, owner.headers, step)).status_code == 200
+    # One recorded for an earlier month is listed all the same.
+    made = await client.put(
+        f"{url}/pf_{older}", headers=owner.headers, json={"filedOn": f"{older}-28"}
+    )
+    assert made.status_code == 204, made.text
+    found, locked = await rows()
+    assert locked == [MONTH]
+    assert [k for k in found if k.endswith(older)] == [f"pf_{older}"]
+    assert found[f"pf_{older}"]["status"] == "filed" and found[f"pf_{older}"]["amount"] == 0

@@ -199,6 +199,8 @@ class StatutoryQuarterOut(BaseModel):
 class StatutoryFilingOut(BaseModel):
     key: str
     label: str
+    # The payroll month it is for (2026-12).
+    month: str
     dueOn: date
     status: Literal["filed", "overdue", "due_soon", "upcoming"]
     # What the month's payroll makes due, in rupees.
@@ -216,6 +218,12 @@ class StatutoryMonthOut(BaseModel):
     pfTotal: StatutoryPfOut
     quarters: list[StatutoryQuarterOut]
     filings: list[StatutoryFilingOut]
+
+
+class StatutoryFilingsOut(BaseModel):
+    filings: list[StatutoryFilingOut]
+    # Months whose amounts are final.
+    lockedMonths: list[str]
 
 
 class StatutoryFiledIn(BaseModel):

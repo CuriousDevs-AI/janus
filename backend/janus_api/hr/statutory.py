@@ -10,13 +10,15 @@ charges with a ₹500 minimum for the company. ESI is 3.25% from the employer.
 """
 
 import math
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.auth.service import Actor
+from janus_api.core.calendar import today_in
 from janus_api.hr import payroll, runs, schemas
 from janus_api.hr.models import HrPayslip, HrRecord
 
@@ -55,6 +57,99 @@ def _pf_total(rows: list[schemas.StatutoryPfOut]) -> schemas.StatutoryPfOut:
     )
 
 
+def employer_esi(line: schemas.PayLineOut) -> int:
+    return math.ceil(line.gross * ESI_EMPLOYER_RATE) if line.esi else 0
+
+
+def _branch(person: dict[str, Any]) -> str:
+    return str(person.get("branch") or person.get("location") or "")
+
+
+def _branches(records: dict[str, dict[str, Any]]) -> dict[str, str]:
+    return {key: _branch(person) for key, person in records.items()}
+
+
+def owed(lines: list[schemas.PayLineOut], branches: dict[str, str]) -> dict[str, int]:
+    """What a month's payslips make due, by filing code, leaving out what is nothing."""
+    due = {"pf": 0, "esi": 0, "tds": 0, "ptka": 0, "ptmh": 0}
+    for line in lines:
+        due["esi"] += line.esi + employer_esi(line)
+        due["tds"] += line.tds or 0
+        state = payroll.tax_state(branches.get(line.employeeId, ""))
+        if state and line.pt:
+            due[f"pt{STATE_CODES[state].lower()}"] += line.pt
+    pf = _pf_total([row for line in lines if (row := provident_fund(line))])
+    due["pf"] = pf.employee + pf.employer + pf.eps + pf.edli + pf.admin
+    return {code: amount for code, amount in due.items() if amount > 0}
+
+
+async def _employees(db: AsyncSession, tenant_id: int) -> dict[str, dict[str, Any]]:
+    rows = await db.scalars(
+        select(HrRecord).where(HrRecord.tenant_id == tenant_id, HrRecord.kind == "employee")
+    )
+    return {row.key: row.data for row in rows.all()}
+
+
+async def _filings(
+    db: AsyncSession, tenant_id: int, months: dict[date, dict[str, int]]
+) -> list[schemas.StatutoryFilingOut]:
+    """The filings of these months, each with what its payroll makes due."""
+    # Here, not at the top: the Portfolio reads HR's figures.
+    from janus_api.portfolio import overview as portfolio
+
+    found = await portfolio.payroll_filings(
+        db, tenant_id, {month: list(amounts) for month, amounts in months.items()}
+    )
+    out = []
+    for item in found:
+        code, _, period = item.key.partition("_")
+        out.append(
+            schemas.StatutoryFilingOut(
+                key=item.key,
+                label=item.label,
+                month=period,
+                dueOn=item.due_on,
+                status=item.status,
+                amount=months[runs.month_of(period)].get(code, 0),
+                filedOn=item.filed_on,
+                acknowledgement=item.acknowledgement,
+                paid=item.paid,
+                filedBy=item.filed_by,
+            )
+        )
+    return out
+
+
+async def recent(db: AsyncSession, actor: Actor) -> schemas.StatutoryFilingsOut:
+    """The payroll filings of the last year: every month locked in Janus, the month just over and
+    the one running now. An earlier month with no payroll in Janus is shown only for a filing on
+    record, as Janus cannot tell what it owed."""
+    tenant_id = actor.session.tenant_id
+    current = today_in("Asia/Kolkata").replace(day=1)
+    first = current.replace(year=current.year - 1)
+    branches = _branches(await _employees(db, tenant_id))
+    kept: dict[date, list[schemas.PayLineOut]] = {}
+    rows = await db.scalars(
+        select(HrPayslip).where(HrPayslip.tenant_id == tenant_id, HrPayslip.month >= first)
+    )
+    for row in rows.all():
+        kept.setdefault(row.month, []).append(runs.line_out(payroll.line_of(row)))
+    months: dict[date, dict[str, int]] = {}
+    last = (current - timedelta(days=1)).replace(day=1)
+    month = first
+    while month <= current:
+        lines = kept.get(month, [])
+        if not lines and month in (last, current):
+            made = await payroll.preview(db, tenant_id, month)
+            lines = [runs.line_out(payroll.line_of(item)) for item in made]
+        months[month] = owed(lines, branches)
+        month = (month + timedelta(days=31)).replace(day=1)
+    return schemas.StatutoryFilingsOut(
+        filings=await _filings(db, tenant_id, months),
+        lockedMonths=[f"{item:%Y-%m}" for item in sorted(kept)],
+    )
+
+
 async def _year(
     db: AsyncSession, tenant_id: int, month: date
 ) -> tuple[dict[str, tuple[int, int]], list[schemas.StatutoryQuarterOut]]:
@@ -88,34 +183,18 @@ async def _year(
 
 
 async def view(db: AsyncSession, actor: Actor, month: date) -> schemas.StatutoryMonthOut:
-    # Here, not at the top: the Portfolio reads HR's figures.
-    from janus_api.portfolio import overview as portfolio
-
     tenant_id = actor.session.tenant_id
     run = await runs.view(db, actor, month)
-    records = {
-        row.key: row.data
-        for row in (
-            await db.scalars(
-                select(HrRecord).where(HrRecord.tenant_id == tenant_id, HrRecord.kind == "employee")
-            )
-        ).all()
-    }
+    records = await _employees(db, tenant_id)
     before, quarters = await _year(db, tenant_id, month)
     out, pf_rows = [], []
-    due = {"pf": 0, "esi": 0, "tds": 0, "ptka": 0, "ptmh": 0}
     for line in run.lines:
         person = records.get(line.employeeId, {})
-        branch = str(person.get("branch") or person.get("location") or "")
+        branch = _branch(person)
         state = payroll.tax_state(branch)
         pf = provident_fund(line)
         if pf:
             pf_rows.append(pf)
-        employer_esi = math.ceil(line.gross * ESI_EMPLOYER_RATE) if line.esi else 0
-        due["esi"] += line.esi + employer_esi
-        due["tds"] += line.tds or 0
-        if state and line.pt:
-            due[f"pt{STATE_CODES[state].lower()}"] += line.pt
         gross, deducted = before.get(line.employeeId, (0, 0))
         out.append(
             schemas.StatutoryLineOut(
@@ -131,7 +210,7 @@ async def view(db: AsyncSession, actor: Actor, month: date) -> schemas.Statutory
                 pan=line.pan or str(person.get("pan") or "").strip() or None,
                 pf=pf,
                 esi=line.esi,
-                esiEmployer=employer_esi,
+                esiEmployer=employer_esi(line),
                 pt=line.pt,
                 branch=branch,
                 ptState=state,
@@ -140,29 +219,12 @@ async def view(db: AsyncSession, actor: Actor, month: date) -> schemas.Statutory
                 tdsThisYear=deducted + (line.tds or 0),
             )
         )
-    total = _pf_total(pf_rows)
-    due["pf"] = total.employee + total.employer + total.eps + total.edli + total.admin
-    filings = await portfolio.payroll_filings(
-        db, tenant_id, month, [code for code, amount in due.items() if amount > 0]
-    )
+    amounts = {month: owed(list(run.lines), _branches(records))}
     return schemas.StatutoryMonthOut(
         month=run.month,
         status=run.status,
         lines=out,
-        pfTotal=total,
+        pfTotal=_pf_total(pf_rows),
         quarters=quarters,
-        filings=[
-            schemas.StatutoryFilingOut(
-                key=item.key,
-                label=item.label,
-                dueOn=item.due_on,
-                status=item.status,
-                amount=due[item.key.split("_")[0]],
-                filedOn=item.filed_on,
-                acknowledgement=item.acknowledgement,
-                paid=item.paid,
-                filedBy=item.filed_by,
-            )
-            for item in filings
-        ],
+        filings=await _filings(db, tenant_id, amounts),
     )

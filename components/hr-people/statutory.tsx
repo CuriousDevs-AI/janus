@@ -5,15 +5,14 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { message } from "@/lib/api/client";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
 import { downloadHrFile, monthsOver } from "@/lib/hr/payroll";
-import { recordFiling, removeFiling, useStatutoryMonth, type StatutoryFiling } from "@/lib/hr/payroll-api";
+import { useStatutoryMonth } from "@/lib/hr/payroll-api";
 import { ecrText, esiRows as esiSheet } from "@/lib/hr/statutory-files";
 import { canManageHr } from "@/lib/hr/people-access";
-import { HrEmpty, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrInputClass, hrMoney, hrDate, hrToday, downloadHrCsv } from "@/components/hr-people/operations-ui";
+import { HrEmpty, HrPanel, HrStats, HrTable, hrCell, hrInputClass, hrMoney, downloadHrCsv } from "@/components/hr-people/operations-ui";
+import { FilingRows } from "@/components/hr-people/filings";
 import type { HrDemoRole } from "@/lib/types";
 import { formatDate } from "@/lib/format";
 
@@ -34,8 +33,6 @@ export function HrStatutoryView({ role, actorId }: { role: HrDemoRole; actorId: 
   const months = [...new Set([...over, ...payrollRuns.map((item) => item.id.replace(/^pay-/, ""))])].sort().reverse();
   const [month, setMonth] = React.useState(over[0]);
   const { data, error, loading, reload } = useStatutoryMonth(month);
-  const [filing, setFiling] = React.useState<StatutoryFiling | null>(null);
-  const [undo, setUndo] = React.useState<StatutoryFiling | null>(null);
   const manager = canManageHr(role);
   const picker = <div className="w-48"><select aria-label="Payroll month" className={hrInputClass} value={month} onChange={(event) => setMonth(event.target.value)}>{months.map((item) => <option key={item} value={item}>{monthLabel(item)}</option>)}</select></div>;
   if (!data) return <HrPanel title="PF, ESI, professional tax and TDS" actions={picker}><HrEmpty>{loading ? "Reading the month's payroll…" : <>{error} <button type="button" className="text-accent underline" onClick={reload}>Try again</button></>}</HrEmpty></HrPanel>;
@@ -78,10 +75,7 @@ export function HrStatutoryView({ role, actorId }: { role: HrDemoRole; actorId: 
     ]} />
 
     <HrPanel title="Filing calendar" description={`Standard due dates for ${monthLabel(month)}; confirm them with your accountant. Record each one after you file it on the government portal. The Portfolio's compliance calendar shows the same records.`}>
-      {filings.length ? <div className="divide-y divide-border">{filings.map((item) => <div key={item.key} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-sm">
-        <div className="min-w-0"><p className="font-medium">{item.label} · {hrMoney(item.amount)}</p><p className="text-xs text-muted-foreground">{item.filedOn ? [`Filed ${hrDate(item.filedOn)}${item.filedBy ? ` by ${item.filedBy}` : ""}`, item.paid !== null && `paid ${hrMoney(item.paid)}`, item.acknowledgement && `ref. ${item.acknowledgement}`].filter(Boolean).join(" · ") : `Due ${hrDate(item.dueOn)}`}</p></div>
-        <div className="flex items-center gap-2"><HrStatus status={item.status} />{manager && (item.status === "filed" ? <Button size="sm" variant="ghost" onClick={() => setUndo(item)}>Undo</Button> : <Button size="sm" variant="outline" onClick={() => setFiling(item)}>Record filing</Button>)}</div>
-      </div>)}</div> : <HrEmpty>This month&apos;s payroll has no PF, ESI, professional tax or TDS to file.</HrEmpty>}
+      {filings.length ? <FilingRows filings={filings} manager={manager} onChange={reload} /> : <HrEmpty>This month&apos;s payroll has no PF, ESI, professional tax or TDS to file.</HrEmpty>}
     </HrPanel>
 
     <div className="flex gap-1 overflow-x-auto border-b border-border">{tabs.map((t) => <button key={t} type="button" onClick={() => setTab(t)} className={`whitespace-nowrap px-4 py-2.5 text-sm font-medium ${tab === t ? "border-b-2 border-accent text-foreground" : "text-muted-foreground hover:text-foreground"}`}>{tabLabels[t]}</button>)}</div>
@@ -125,66 +119,9 @@ export function HrStatutoryView({ role, actorId }: { role: HrDemoRole; actorId: 
         </div>
       </div>
     </HrPanel>}
-
-    {filing && <FilingDialog filing={filing} month={month} onClose={() => setFiling(null)} onDone={() => { setFiling(null); reload(); }} />}
-    {undo && <UndoDialog filing={undo} month={month} onClose={() => setUndo(null)} onDone={() => { setUndo(null); reload(); }} />}
   </div>;
 }
 
 function Missing({ people, what }: { people: { name: string }[]; what: string }) {
   return people.length ? <p className="border-t border-border px-5 py-3 text-xs text-warning">No {what} on file for {names(people)}. Add it in Employees, under Edit.</p> : null;
-}
-
-function FilingDialog({ filing, month, onClose, onDone }: { filing: StatutoryFiling; month: string; onClose: () => void; onDone: () => void }) {
-  const tds = filing.key.startsWith("tds_");
-  const today = hrToday();
-  const [day, setDay] = React.useState(today);
-  const [reference, setReference] = React.useState("");
-  const [paid, setPaid] = React.useState(tds ? "" : String(filing.amount));
-  const [busy, setBusy] = React.useState(false);
-  const amount = paid.trim() === "" ? null : Number(paid);
-  const problem = !day || day > today || day < `${month}-01` ? "Choose the day you filed it, up to today." : amount !== null && (!Number.isInteger(amount) || amount < 0) ? "Enter the amount in whole rupees." : "";
-  async function save(event: React.FormEvent) {
-    event.preventDefault();
-    if (problem) return;
-    setBusy(true);
-    try {
-      await recordFiling(filing.key, { filedOn: day, acknowledgement: reference.trim() || null, paid: amount });
-      toast.success(`${filing.label} recorded as filed`);
-      onDone();
-    } catch (failure) {
-      toast.error(message(failure));
-      setBusy(false);
-    }
-  }
-  return <HrModal open onOpenChange={(value) => !value && onClose()} title={`Record ${filing.label}`} description={`For ${monthLabel(month)}. Janus does not file it for you: record it once it is done on the government portal.`}>
-    <form className="space-y-4" onSubmit={save}>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <HrField label="Filed on"><Input required type="date" min={`${month}-01`} max={today} value={day} onChange={(event) => setDay(event.target.value)} className="rounded-none" /></HrField>
-        <HrField label="Amount paid (₹) · optional"><Input type="number" min={0} step={1} inputMode="numeric" value={paid} onChange={(event) => setPaid(event.target.value)} className="rounded-none" /></HrField>
-        <HrField label="Challan or reference number · optional"><Input maxLength={60} value={reference} onChange={(event) => setReference(event.target.value)} className="rounded-none" /></HrField>
-      </div>
-      {tds && <p className="text-xs text-muted-foreground">{hrMoney(filing.amount)} is the TDS on salaries. If TDS on supplier bills was deposited too, enter the total: this record covers the company&apos;s whole TDS for the month.</p>}
-      {problem && <p role="alert" className="text-sm text-danger">{problem}</p>}
-      <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button disabled={busy || Boolean(problem)}>Record filing</Button></div>
-    </form>
-  </HrModal>;
-}
-
-function UndoDialog({ filing, month, onClose, onDone }: { filing: StatutoryFiling; month: string; onClose: () => void; onDone: () => void }) {
-  const [busy, setBusy] = React.useState(false);
-  async function remove() {
-    setBusy(true);
-    try {
-      await removeFiling(filing.key);
-      toast.success(`${filing.label} is no longer recorded as filed`);
-      onDone();
-    } catch (failure) {
-      toast.error(message(failure));
-      setBusy(false);
-    }
-  }
-  return <HrModal open onOpenChange={(value) => !value && onClose()} title={`Undo ${filing.label}?`} description={`Its date, amount and reference for ${monthLabel(month)} are removed, here and in the Portfolio. The audit log keeps that you did this.`}>
-    <div className="flex justify-end gap-2"><Button variant="outline" onClick={onClose}>Cancel</Button><Button disabled={busy} onClick={remove}>Undo filing</Button></div>
-  </HrModal>;
 }

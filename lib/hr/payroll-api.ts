@@ -32,7 +32,7 @@ export interface StatutoryLine {
   tds: number | null; grossThisYear: number; tdsThisYear: number;
 }
 export interface StatutoryFiling {
-  key: string; label: string; dueOn: string; status: "filed" | "overdue" | "due_soon" | "upcoming"; /** What the month's payroll makes due. */ amount: number;
+  key: string; label: string; /** The payroll month it is for. */ month: string; dueOn: string; status: "filed" | "overdue" | "due_soon" | "upcoming"; /** What the month's payroll makes due. */ amount: number;
   filedOn: string | null; acknowledgement: string | null; paid: number | null; filedBy: string | null;
 }
 /** What a month's payroll owes the government (backend/janus_api/hr/statutory.py), in whole rupees. */
@@ -69,6 +69,8 @@ function useServer<T>(read: (() => Promise<T>) | null, key: string) {
 
 export const usePayrollMonth = (month: string) => useServer(month ? () => readPayroll(month) : null, month);
 export const useStatutoryMonth = (month: string) => useServer(month ? () => hrRequest<StatutoryMonth>(`statutory/${month}`) : null, `statutory:${month}`);
+/** The last year's payroll filings: every month locked in Janus, the month just over and this one. */
+export const useRecentFilings = () => useServer(() => hrRequest<{ filings: StatutoryFiling[]; lockedMonths: string[] }>("statutory/filings"), "statutory-filings");
 /** The signed-in person's own payslips, newest first. `when` changes when a month is locked or opened. */
 export const useMyPayslips = (when: string) => useServer(() => hrRequest<Payslip[]>("payslips"), `slips:${when}`);
 export const useSettlement = (employeeId: string, lastDay: string) => useServer(employeeId && lastDay ? () => hrRequest<Settlement>(`settlement/${encodeURIComponent(employeeId)}?last_day=${lastDay}`) : null, `${employeeId}:${lastDay}`);

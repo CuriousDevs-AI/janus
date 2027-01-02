@@ -56,7 +56,6 @@ interface HrPeopleState {
   addExpense: (expense: HrExpenseClaim) => void;
   updateExpense: (id: string, status: HrExpenseStatus, approvedById?: string) => void;
   addSignatureAudit: (audit: HrSignatureAudit) => void;
-  updateCompliance: (id: string, status: HrComplianceItem["status"]) => void;
   /** Opens an employee record on the terms of the offer they accepted. */
   convertCandidate: (id: string, offer: { salaryMonthly: number; joiningDate: string; location: string }) => string | null;
   updateOnboardingTask: (id: string, status: HrOnboardingTask["status"]) => void;
@@ -116,7 +115,6 @@ export const useHrPeopleStore = create<HrPeopleState>()(
       addExpense: (expense) => set((state) => ({ expenseClaims: [expense, ...state.expenseClaims] })),
       updateExpense: (id, status, approvedById) => set((state) => ({ expenseClaims: state.expenseClaims.map((expense) => expense.id === id ? { ...expense, status, ...(approvedById ? { approvedById } : {}) } : expense) })),
       addSignatureAudit: (audit) => set((state) => ({ signatureAudits: [audit, ...state.signatureAudits] })),
-      updateCompliance: (id, status) => set((state) => ({ complianceItems: state.complianceItems.map((item) => item.id === id ? { ...item, status } : item) })),
       convertCandidate: (id, offer) => {
         let employeeId: string | null = null;
         set((state) => {

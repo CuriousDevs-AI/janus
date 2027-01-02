@@ -122,28 +122,32 @@ def _payroll_dues(month: date) -> dict[str, due_dates.Due]:
 
 
 async def payroll_filings(
-    db: AsyncSession, tenant_id: int, month: date, codes: list[str]
+    db: AsyncSession, tenant_id: int, months: dict[date, list[str]]
 ) -> list[PayrollFiling]:
-    """The month's payroll filings that apply (`codes`) or are on record, soonest due first."""
+    """Each month's payroll filings that apply (its codes) or are on record, soonest due first."""
     from janus_api.auth.models import User
 
-    dues = _payroll_dues(month)
+    dues = [
+        (due, code in codes)
+        for month, codes in months.items()
+        for code, due in _payroll_dues(month).items()
+    ]
     rows = (
         await db.execute(
             select(ComplianceFiling, User.name)
             .outerjoin(User, User.id == ComplianceFiling.filed_by)
             .where(
                 ComplianceFiling.tenant_id == tenant_id,
-                ComplianceFiling.item_key.in_([due.key for due in dues.values()]),
+                ComplianceFiling.item_key.in_([due.key for due, _ in dues]),
             )
         )
     ).all()
     filed = {row.item_key: (row, name) for row, name in rows}
     today = today_ist()
     out = []
-    for code, due in dues.items():
+    for due, applies in dues:
         row, name = filed.get(due.key, (None, None))
-        if row is None and code not in codes:
+        if row is None and not applies:
             continue
         out.append(
             PayrollFiling(
