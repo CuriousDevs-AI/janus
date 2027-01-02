@@ -19,7 +19,7 @@ from janus_api.auth.service import Actor
 from janus_api.core.db import session_factory
 from janus_api.core.deps import CurrentActor, Db, request_ip, require, same_session
 from janus_api.core.tenancy import set_context
-from janus_api.hr import files, runs, schemas, service
+from janus_api.hr import files, runs, schemas, service, statutory
 from janus_api.team import service as team
 
 router = APIRouter(prefix="/v1/hr", tags=["HR"])
@@ -151,6 +151,45 @@ async def payroll_step(
         details={"step": action, "month": month},
     )
     return result
+
+
+FilingKey = Annotated[str, Path(pattern=r"^(pf|esi|tds|ptka|ptmh)_20[0-9]{2}-(0[1-9]|1[0-2])$")]
+
+
+@router.get(
+    "/statutory/{month}", response_model=schemas.StatutoryMonthOut, dependencies=SAME_SESSION
+)
+async def statutory_month(month: Month, actor: Manage, db: Db) -> schemas.StatutoryMonthOut:
+    """What the month's payroll owes: provident fund, ESI, professional tax and TDS."""
+    return await statutory.view(db, actor, runs.month_of(month))
+
+
+@router.put("/statutory/filings/{key}", status_code=204, dependencies=SAME_SESSION)
+async def record_filing(
+    key: FilingKey, body: schemas.StatutoryFiledIn, actor: Manage, db: Db, request: Request
+) -> None:
+    """Records that a payroll filing was made. One already on record is not written over."""
+    from janus_api.portfolio import overview as portfolio
+
+    await portfolio.record_payroll_filing(
+        db,
+        actor.session.tenant_id,
+        actor.user.id,
+        key,
+        filed_on=body.filedOn,
+        acknowledgement=(body.acknowledgement or "").strip() or None,
+        paid=body.paid,
+        ip=request_ip(request),
+    )
+
+
+@router.delete("/statutory/filings/{key}", status_code=204, dependencies=SAME_SESSION)
+async def remove_filing(key: FilingKey, actor: Manage, db: Db, request: Request) -> None:
+    from janus_api.portfolio import overview as portfolio
+
+    await portfolio.remove_payroll_filing(
+        db, actor.session.tenant_id, actor.user.id, key, ip=request_ip(request)
+    )
 
 
 @router.get("/payslips", response_model=list[schemas.PayslipOut], dependencies=SAME_SESSION)

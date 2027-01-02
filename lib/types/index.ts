@@ -235,6 +235,8 @@ export interface HrEmployee {
   /** For payslips and the salary payout. Only the person and HR can read these. */
   pan?: string;
   uan?: string;
+  /** The ESI insurance number (10 digits), for people under ESI. */
+  esiNumber?: string;
   bankName?: string;
   bankAccountLast4?: string;
   taxRegime?: "new" | "old";

@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { message } from "@/lib/api/client";
 import { useHrPeopleStore } from "@/lib/stores/hr-people-store";
 import { useHrOperationsStore } from "@/lib/stores/hr-operations-store";
-import { deducted, deductionsOf, downloadHrFile, earningsOf, extrasOf, payslipMonth, payslipText } from "@/lib/hr/payroll";
+import { deducted, deductionsOf, downloadHrFile, earningsOf, extrasOf, monthsOver, payslipMonth, payslipText } from "@/lib/hr/payroll";
 import { movePayroll, useMyPayslips, usePayrollMonth, type PayrollStep, type Payslip } from "@/lib/hr/payroll-api";
 import { actorDisplayName, canManageHr } from "@/lib/hr/people-access";
 import { HrEmpty, HrHistoryAction, HrModal, HrPanel, HrStats, HrStatus, HrTable, downloadHrCsv, hrCell, hrInputClass, hrMoney } from "@/components/hr-people/operations-ui";
@@ -19,11 +19,6 @@ import { formatDate, formatDateTime } from "@/lib/format";
 const monthLabel = (key: string) => formatDate(`${key}-01`, { month: "long", year: "numeric" });
 const signed = (value: number) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${hrMoney(Math.abs(value))}`;
 const when = (value: string) => formatDateTime(value, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-/** The last months that are over, newest first: payroll follows India's calendar. */
-function monthsOver(count: number) {
-  const [year, month] = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).split("-").map(Number);
-  return Array.from({ length: count }, (_, index) => { const date = new Date(Date.UTC(year, month - 2 - index, 1)); return date.toISOString().slice(0, 7); });
-}
 const stepLabels: Record<string, string> = { start: "started", submit: "sent for approval", return: "sent back to draft", approve: "approved", lock: "locked", reopen: "opened again", posted: "posted" };
 const stepDone: Record<PayrollStep, string> = { start: "Payroll started", submit: "Sent for approval", return: "Sent back to draft", approve: "Payroll approved", lock: "Payroll locked. Payslips are published.", reopen: "Payroll opened again. Its payslips are withdrawn." };
 

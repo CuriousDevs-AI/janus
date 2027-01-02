@@ -63,12 +63,20 @@ def esi(gross: int, salary: int) -> int:
     return math.ceil(gross * ESI_RATE) if gross > 0 and salary <= ESI_GROSS_LIMIT else 0
 
 
-def professional_tax(branch: str, gross: int, month: date) -> int:
-    """Charged by the state, so it follows the branch; states without one charge nothing."""
+def tax_state(branch: str) -> str | None:
+    """The state whose professional tax a branch's people pay, where payroll has its rule."""
     place = branch.lower()
     if any(city in place for city in ("bengaluru", "bangalore", "mysuru", "mangaluru", "hubballi")):
+        return "Karnataka"
+    return "Maharashtra" if any(c in place for c in ("pune", "mumbai", "nagpur")) else None
+
+
+def professional_tax(branch: str, gross: int, month: date) -> int:
+    """Charged by the state, so it follows the branch; states without one charge nothing."""
+    state = tax_state(branch)
+    if state == "Karnataka":
         return 200 if gross >= 25000 else 0
-    if any(city in place for city in ("pune", "mumbai", "nagpur")):
+    if state == "Maharashtra":
         if gross > 10000:
             return 300 if month.month == 2 else 200
         return 175 if gross > 7500 else 0

@@ -13,6 +13,12 @@ export function monthlyPayroll(employees: HrEmployee[]) {
   return employees.reduce((sum, item) => sum + (Number(item.salaryMonthly) || 0), 0);
 }
 
+/** The last months that are over, newest first: payroll follows India's calendar. */
+export function monthsOver(count: number) {
+  const [year, month] = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }).split("-").map(Number);
+  return Array.from({ length: count }, (_, index) => { const date = new Date(Date.UTC(year, month - 2 - index, 1)); return date.toISOString().slice(0, 7); });
+}
+
 type Part = { label: string; amount: number };
 const real = (parts: Part[]) => parts.filter((item) => item.amount > 0);
 export const earningsOf = (line: PayLine): Part[] => real([{ label: "Basic salary", amount: line.basic }, { label: "House rent allowance", amount: line.hra }, { label: "Special allowance", amount: line.special }]);

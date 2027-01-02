@@ -1,13 +1,19 @@
-"""What other modules may read about the company itself. Read only."""
+"""What other modules may read about the company itself, and HR's entries in its filing register."""
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from janus_api.audit.service import record
+from janus_api.core.errors import ApiError
+from janus_api.portfolio.compliance import due_dates
 from janus_api.portfolio.compliance import plan as compliance
-from janus_api.portfolio.models import CompanyRegistration, ComplianceProfile
+from janus_api.portfolio.models import CompanyRegistration, ComplianceFiling, ComplianceProfile
+from janus_api.portfolio.periods import today_ist
 from janus_api.portfolio.schemas import BusinessModel, CompliancePlan, Registration, RegistrationIn
 
 if TYPE_CHECKING:
@@ -20,7 +26,10 @@ __all__ = [
     "Seller",
     "chat_as_read",
     "filing_gaps",
+    "payroll_filings",
+    "record_payroll_filing",
     "registration",
+    "remove_payroll_filing",
     "seller",
 ]
 
@@ -85,6 +94,138 @@ async def filing_gaps(
     )
     gaps = compliance.gaps(plan, registration, 0, False)
     return plan.gstin, [gap.text for gap in gaps if gap.kind == "missing"]
+
+
+@dataclass(frozen=True)
+class PayrollFiling:
+    key: str
+    label: str
+    due_on: date
+    status: Literal["filed", "overdue", "due_soon", "upcoming"]
+    filed_on: date | None
+    acknowledgement: str | None
+    # In rupees, where someone recorded it.
+    paid: int | None
+    filed_by: str | None
+
+
+def _payroll_dues(month: date) -> dict[str, due_dates.Due]:
+    """A month's payroll filings by their code (pf, esi, tds, ptka, ptmh)."""
+    found = {}
+    for state in ("KA", "MH"):
+        rules = due_dates.Profile("none", tds=True, pf_esi=True, company=False, pt_state=state)
+        for due in due_dates.dues(rules, month, month + timedelta(days=75)):
+            code, _, period = due.key.partition("_")
+            if period == f"{month:%Y-%m}" and code in ("pf", "esi", "tds", "ptka", "ptmh"):
+                found[code] = due
+    return found
+
+
+async def payroll_filings(
+    db: AsyncSession, tenant_id: int, month: date, codes: list[str]
+) -> list[PayrollFiling]:
+    """The month's payroll filings that apply (`codes`) or are on record, soonest due first."""
+    from janus_api.auth.models import User
+
+    dues = _payroll_dues(month)
+    rows = (
+        await db.execute(
+            select(ComplianceFiling, User.name)
+            .outerjoin(User, User.id == ComplianceFiling.filed_by)
+            .where(
+                ComplianceFiling.tenant_id == tenant_id,
+                ComplianceFiling.item_key.in_([due.key for due in dues.values()]),
+            )
+        )
+    ).all()
+    filed = {row.item_key: (row, name) for row, name in rows}
+    today = today_ist()
+    out = []
+    for code, due in dues.items():
+        row, name = filed.get(due.key, (None, None))
+        if row is None and code not in codes:
+            continue
+        out.append(
+            PayrollFiling(
+                key=due.key,
+                label=due.label,
+                due_on=due.due_on,
+                status=due_dates.status(due.due_on, row is not None, today),
+                filed_on=row.filed_on if row else None,
+                acknowledgement=row.acknowledgement if row else None,
+                paid=row.amount_paise // 100 if row and row.amount_paise is not None else None,
+                filed_by=name,
+            )
+        )
+    return sorted(out, key=lambda item: (item.due_on, item.key))
+
+
+async def record_payroll_filing(
+    db: AsyncSession,
+    tenant_id: int,
+    user_id: int,
+    key: str,
+    *,
+    filed_on: date,
+    acknowledgement: str | None,
+    paid: int | None,
+    ip: str,
+) -> None:
+    """Puts a payroll filing HR made in the company's register. The caller has checked they run HR;
+    one already there stays as it is, whoever recorded it."""
+    from janus_api.portfolio.summary import invalidate_summary
+
+    first = date.fromisoformat(f"{key.partition('_')[2]}-01")
+    if not first <= filed_on <= today_ist():
+        raise ApiError("invalid_date", "Choose a day from the month it is for up to today.", 422)
+    added = await db.scalar(
+        insert(ComplianceFiling)
+        .values(
+            tenant_id=tenant_id,
+            item_key=key,
+            filed_on=filed_on,
+            filed_by=user_id,
+            acknowledgement=acknowledgement,
+            amount_paise=None if paid is None else paid * 100,
+        )
+        .on_conflict_do_nothing(index_elements=["tenant_id", "item_key"])
+        .returning(ComplianceFiling.id)
+    )
+    if added is None:
+        raise ApiError("already_filed", "This filing is already recorded. See it again.", 409)
+    record(
+        db,
+        "portfolio.filing_marked",
+        user_id=user_id,
+        tenant_id=tenant_id,
+        ip=ip,
+        details={"item": key},
+    )
+    invalidate_summary(user_id)
+
+
+async def remove_payroll_filing(
+    db: AsyncSession, tenant_id: int, user_id: int, key: str, *, ip: str
+) -> None:
+    from janus_api.portfolio.summary import invalidate_summary
+
+    row = await db.scalar(
+        select(ComplianceFiling).where(
+            ComplianceFiling.tenant_id == tenant_id, ComplianceFiling.item_key == key
+        )
+    )
+    if row is None:
+        raise ApiError("not_found", "This filing is not on record.", 404)
+    await db.delete(row)
+    record(
+        db,
+        "portfolio.filing_unmarked",
+        user_id=user_id,
+        tenant_id=tenant_id,
+        ip=ip,
+        details={"item": key},
+    )
+    invalidate_summary(user_id)
 
 
 async def chat_as_read(

@@ -22,6 +22,27 @@ export interface PayrollMonth {
 export type PayrollStep = "start" | "submit" | "return" | "approve" | "lock" | "reopen";
 export interface Settlement { month: string; line: PayLine | null; paidInPayroll: boolean; loanOutstanding: number; claimsApproved: number }
 
+/** Provident fund on one person's wages, or on everyone's. */
+export interface StatutoryPf { wages: number; employee: number; employer: number; eps: number; edli: number; admin: number }
+export interface StatutoryLine {
+  employeeId: string; name: string; paidDays: number; totalDays: number; unpaidDays: number; gross: number;
+  /** Null when it is not on the person's record. */ uan: string | null; esiNumber: string | null; pan: string | null;
+  /** Null when none is deducted. */ pf: StatutoryPf | null;
+  esi: number; esiEmployer: number; pt: number; branch: string; /** Null where payroll has no rule for the branch. */ ptState: string | null;
+  tds: number | null; grossThisYear: number; tdsThisYear: number;
+}
+export interface StatutoryFiling {
+  key: string; label: string; dueOn: string; status: "filed" | "overdue" | "due_soon" | "upcoming"; /** What the month's payroll makes due. */ amount: number;
+  filedOn: string | null; acknowledgement: string | null; paid: number | null; filedBy: string | null;
+}
+/** What a month's payroll owes the government (backend/janus_api/hr/statutory.py), in whole rupees. */
+export interface StatutoryMonth {
+  month: string; status: PayrollMonth["status"]; lines: StatutoryLine[]; pfTotal: StatutoryPf;
+  quarters: { quarter: number; tds: number; monthsLocked: number }[]; filings: StatutoryFiling[];
+}
+export const recordFiling = (key: string, body: { filedOn: string; acknowledgement: string | null; paid: number | null }) => hrRequest<void>(`statutory/filings/${key}`, { method: "PUT", body: JSON.stringify(body) });
+export const removeFiling = (key: string) => hrRequest<void>(`statutory/filings/${key}`, { method: "DELETE" });
+
 export const readPayroll = (month: string) => hrRequest<PayrollMonth>(`payroll/${month}`);
 /** Moves a month on, and reads the HR records again: locking one settles claims and loans. */
 export async function movePayroll(month: string, step: PayrollStep, reason = "") {
@@ -47,6 +68,7 @@ function useServer<T>(read: (() => Promise<T>) | null, key: string) {
 }
 
 export const usePayrollMonth = (month: string) => useServer(month ? () => readPayroll(month) : null, month);
+export const useStatutoryMonth = (month: string) => useServer(month ? () => hrRequest<StatutoryMonth>(`statutory/${month}`) : null, `statutory:${month}`);
 /** The signed-in person's own payslips, newest first. `when` changes when a month is locked or opened. */
 export const useMyPayslips = (when: string) => useServer(() => hrRequest<Payslip[]>("payslips"), `slips:${when}`);
 export const useSettlement = (employeeId: string, lastDay: string) => useServer(employeeId && lastDay ? () => hrRequest<Settlement>(`settlement/${encodeURIComponent(employeeId)}?last_day=${lastDay}`) : null, `${employeeId}:${lastDay}`);

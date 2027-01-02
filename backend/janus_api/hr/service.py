@@ -44,7 +44,7 @@ PENDING = ("pending", "needs_clarification")
 LEAVE_FACTS = ("employeeId", "employeeName", "type", "from", "to", "days", "reason", "createdAt")
 PAY_FIELDS = ("salaryMonthly", "salaryHistory")
 # The person's own tax and bank details: theirs and HR's, like their pay.
-PRIVATE_FIELDS = ("pan", "uan", "bankName", "bankAccountLast4", "taxRegime")
+PRIVATE_FIELDS = ("pan", "uan", "esiNumber", "bankName", "bankAccountLast4", "taxRegime")
 RUN_TOTALS = ("gross", "deductions", "net", "deltaPercent", "issueCount", "employeeCount")
 COMPANY = "company"
 # HR's own log of who did what: written by the server, never changed or deleted.

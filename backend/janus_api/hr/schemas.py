@@ -1,4 +1,5 @@
 import json
+from datetime import date
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -150,6 +151,78 @@ class PayrollMonthOut(BaseModel):
     changedSinceApproval: bool
     posted: bool
     steps: list[PayrollStepOut]
+
+
+class StatutoryPfOut(BaseModel):
+    """Provident fund on one person's wages, or on everyone's, in whole rupees."""
+
+    wages: int
+    employee: int
+    employer: int
+    eps: int
+    edli: int
+    admin: int
+
+
+class StatutoryLineOut(BaseModel):
+    employeeId: str
+    name: str
+    paidDays: int
+    totalDays: int
+    unpaidDays: int
+    gross: int
+    # Null when it is not on the person's record.
+    uan: str | None
+    esiNumber: str | None
+    pan: str | None
+    # Null when none is deducted.
+    pf: StatutoryPfOut | None
+    esi: int
+    esiEmployer: int
+    pt: int
+    branch: str
+    # Null where payroll has no professional tax rule for the branch.
+    ptState: str | None
+    # Null where TDS is left to the accountant (the old tax regime).
+    tds: int | None
+    # From the payslips Janus has for the financial year, this month included.
+    grossThisYear: int
+    tdsThisYear: int
+
+
+class StatutoryQuarterOut(BaseModel):
+    quarter: int
+    tds: int
+    monthsLocked: int
+
+
+class StatutoryFilingOut(BaseModel):
+    key: str
+    label: str
+    dueOn: date
+    status: Literal["filed", "overdue", "due_soon", "upcoming"]
+    # What the month's payroll makes due, in rupees.
+    amount: int
+    filedOn: date | None
+    acknowledgement: str | None
+    paid: int | None
+    filedBy: str | None
+
+
+class StatutoryMonthOut(BaseModel):
+    month: str
+    status: RunStatus
+    lines: list[StatutoryLineOut]
+    pfTotal: StatutoryPfOut
+    quarters: list[StatutoryQuarterOut]
+    filings: list[StatutoryFilingOut]
+
+
+class StatutoryFiledIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    filedOn: date
+    acknowledgement: str | None = Field(default=None, max_length=60)
+    paid: int | None = Field(default=None, ge=0, le=10_000_000_000)
 
 
 class PayrollStepIn(BaseModel):
