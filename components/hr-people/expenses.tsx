@@ -14,7 +14,7 @@ import { message } from "@/lib/api/client";
 import { hrFileUrl, uploadHrFile } from "@/lib/hr/files";
 import { canManageHr } from "@/lib/hr/people-access";
 import { isTeamOf } from "@/lib/hr/leave";
-import { HrEmpty, HrHistoryAction, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
+import { HrEmpty, HrHistoryAction, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrMoney, hrToday, logAuthor } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrEmployee, HrExpenseClaim } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
 
@@ -150,13 +150,13 @@ function ReasonDialog({ claim, onSubmit, onClose }: { claim: HrExpenseClaim; onS
   </HrModal>;
 }
 
-function DetailDialog({ claim, evidence, entries, nameOf, onClose }: { claim: HrExpenseClaim; evidence?: ExpenseEvidence; entries: { id: string; actorId: string; action: string; reason: string; at: string }[]; nameOf: (id: string) => string; onClose: () => void }) {
+function DetailDialog({ claim, evidence, entries, nameOf, onClose }: { claim: HrExpenseClaim; evidence?: ExpenseEvidence; entries: { id: string; actorId: string; actorName?: string; uploadedBy?: string; action: string; reason: string; at: string }[]; nameOf: (id: string) => string; onClose: () => void }) {
   return <HrModal open onOpenChange={(open) => !open && onClose()} title={`${claim.employeeName} · ${hrMoney(claim.amount)}`} description={`${expenseLabels[claim.category]} · submitted ${hrDate(claim.submittedAt)}`}>
     <div className="space-y-4 text-sm">
       <div className="flex items-center justify-between"><span className="text-muted-foreground">Approver: {claim.approverName}</span><HrStatus status={statusText[claim.status].replaceAll(" ", "_")} /></div>
       {evidence ? <div className="space-y-1 border border-border p-3"><p>{evidence.description}</p><p className="text-xs text-muted-foreground">Expense date {hrDate(evidence.date)}</p></div> : <p className="text-xs text-muted-foreground">No purpose was recorded for this older claim.</p>}
       {evidence?.fileKey ? <a className="inline-block text-sm text-accent underline" href={hrFileUrl(evidence.fileKey)} target="_blank" rel="noreferrer">Open receipt{evidence.filename ? ` (${evidence.filename})` : ""}</a> : evidence?.dataUrl ? <a className="inline-block text-sm text-accent underline" href={evidence.dataUrl} download={evidence.filename ?? "receipt"}>Download receipt{evidence.filename ? ` (${evidence.filename})` : ""}</a> : <p className="text-xs text-muted-foreground">{claim.receiptAttached ? `A receipt was attached but isn't stored.` : "No receipt attached."}</p>}
-      <div><h3 className="mb-2 text-sm font-semibold">History</h3>{entries.length ? <ol className="divide-y divide-border border border-border">{entries.map((item) => <li key={item.id} className="px-3 py-2"><HrHistoryAction action={item.action} reason={item.reason} /><p className="text-xs text-muted-foreground">{nameOf(item.actorId)} · {when(item.at)}</p></li>)}</ol> : <HrEmpty>No actions recorded yet.</HrEmpty>}</div>
+      <div><h3 className="mb-2 text-sm font-semibold">History</h3>{entries.length ? <ol className="divide-y divide-border border border-border">{entries.map((item) => <li key={item.id} className="px-3 py-2"><HrHistoryAction action={item.action} reason={item.reason} /><p className="text-xs text-muted-foreground">{logAuthor(item, nameOf)} · {when(item.at)}</p></li>)}</ol> : <HrEmpty>No actions recorded yet.</HrEmpty>}</div>
     </div>
   </HrModal>;
 }

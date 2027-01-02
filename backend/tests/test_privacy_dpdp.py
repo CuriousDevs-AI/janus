@@ -294,6 +294,17 @@ async def test_erasure_takes_the_person_off_their_support_tickets(
 
     linked = await ticket("s-1", "Meera Shahqa", "Meera cannot log in", "Call 98000 04601")
     assert linked["contact_id"] == str(contact)
+    await client.post(
+        "/v1/support/tickets/s-1/assign",
+        headers=owner.headers,
+        json={"assignee": str(owner.user_id)},
+    )
+    replied = await client.post(
+        "/v1/support/tickets/s-1/replies",
+        headers={**owner.headers, "Idempotency-Key": "reply-to-meera"},
+        json={"text": "Hello Meera Shahqa, a new link is coming", "via": "phone"},
+    )
+    assert replied.status_code == 201, replied.text
     resolved = await client.post(
         "/v1/support/tickets/s-1/resolve",
         headers=owner.headers,

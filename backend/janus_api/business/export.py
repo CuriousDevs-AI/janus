@@ -85,7 +85,16 @@ SECTIONS: dict[str, tuple[str, ...]] = {
         "project_allocations",
         "project_change_requests",
     ),
-    "support": ("support_tickets", "whatsapp_conversations", "whatsapp_messages", "it_changes"),
+    "support": (
+        "support_tickets",
+        "support_ticket_entries",
+        "whatsapp_conversations",
+        "whatsapp_messages",
+        "it_changes",
+        "it_software_requests",
+        "it_policies",
+        "it_policy_acknowledgements",
+    ),
     "company": (
         "company_registrations",
         "compliance_profiles",
@@ -127,7 +136,7 @@ COPIED = {
         "purchaseOrders",
         "requisitions",
     },
-    "janus.it.v1": {"changes"},
+    "janus.it.v1": {"changes", "softwareRequests", "itPolicies"},
 }
 # Columns that are never written out, by name: secrets, sign-in material, encrypted values and
 # the internal keys that only stop a request being saved twice.

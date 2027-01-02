@@ -206,6 +206,8 @@ function adopt() {
 /** Compares a waiting change with the record as the server has it now, and says what is left to do. */
 function rebase(id: string, edit: Edit, now: ServerRecord | undefined): "taken" | "send" | "lost" {
   if (now ? edit.data && canonical(now.data) === canonical(edit.data) : !edit.data) return "taken";
+  // The server writes who and when on an entry of the HR log, so the one there is this one.
+  if (now && bindingOf(id).kind === "audit") return "taken";
   const setting = bindingOf(id).shape === "setting";
   const unchanged = edit.version === null ? (now ? canonical(now.data) === canonical(edit.was) : setting) : edit.version === (now?.version ?? 0);
   if (unchanged) {

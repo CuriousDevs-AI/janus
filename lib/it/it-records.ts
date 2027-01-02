@@ -76,3 +76,42 @@ export async function completeITChange(id: string, by: string): Promise<string |
     return message(error);
   }
 }
+
+/** Someone's request for software, approved by two people (for the manager, then for IT) who are not them. */
+export interface SoftwareRequest {
+  id: string;
+  number: string;
+  requester: string;
+  raised_by: string | null;
+  software: string;
+  reason: string;
+  status: "pending" | "manager_approved" | "it_approved" | "provisioned" | "rejected";
+  raised_on: string;
+  manager: string | null;
+  it: string | null;
+  rejected_by: string | null;
+  /** Why the person signed in cannot decide it now; null when they can. */
+  blocked: string | null;
+}
+
+/** An IT policy. `mine` is when the person signed in acknowledged it; `acknowledged` is filled for IT only. */
+export interface ITPolicy {
+  id: string;
+  name: string;
+  version: string;
+  effective_on: string;
+  body: string;
+  mine: string | null;
+  acknowledged: { name: string; at: string | null }[];
+}
+
+/** Sends one step to the server. Returns the refusal message, or null. */
+const send = (path: string, body?: unknown): Promise<string | null> =>
+  api(path, { method: "POST", ...(body === undefined ? {} : { body: JSON.stringify(body) }) }).then(() => null, message);
+
+export const requestSoftware = (input: { requester_id: string; software: string; reason: string }) => send("/it/software-requests", input);
+export const decideSoftware = (id: string, approve: boolean) => send(`/it/software-requests/${encodeURIComponent(id)}/decision`, { approve });
+export const provisionSoftware = (id: string) => send(`/it/software-requests/${encodeURIComponent(id)}/provision`);
+export const publishITPolicy = (input: { name: string; version: string; effective_on: string; body: string }) => send("/it/policies", input);
+/** For the person signed in: nobody acknowledges for someone else. */
+export const acknowledgeITPolicy = (id: string) => send(`/it/policies/${encodeURIComponent(id)}/acknowledge`);

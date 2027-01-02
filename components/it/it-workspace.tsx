@@ -17,11 +17,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { useSession } from "@/components/auth/session-provider";
 import { usePeople } from "@/lib/hr/people-directory";
-import { completeITChange, decideITChange, requestITChange, syncITChanges } from "@/lib/it/it-records";
+import { completeITChange, decideITChange, decideSoftware, provisionSoftware, publishITPolicy, requestITChange, requestSoftware, syncITChanges, type ITPolicy, type SoftwareRequest } from "@/lib/it/it-records";
+import { ITPolicyList } from "@/components/it/it-policy-list";
 import { categoryLabel } from "@/lib/hr/asset-requests";
 import { hrRequest } from "@/lib/stores/hr-server-sync";
 import { addDays } from "@/lib/stores/projects-store";
-import { ACCESS_LEVELS, ASSET_KINDS, ASSET_LOCATIONS, CUSTOM_FIELD_TYPES, HELPDESK_CATEGORIES, HELPDESK_PRIORITIES, ONBOARDING_ITEMS, TODAY, renewalSoon, useITStore, type CustomField, type ITChange, type Incident, type KbArticle, type SoftwareRequest, type ITVendorContract, type NetworkItem, type OnboardingChecklist, type ITPolicy, type Problem } from "@/lib/stores/it-store";
+import { ACCESS_LEVELS, ASSET_KINDS, ASSET_LOCATIONS, CUSTOM_FIELD_TYPES, HELPDESK_CATEGORIES, HELPDESK_PRIORITIES, ONBOARDING_ITEMS, TODAY, renewalSoon, useITStore, type CustomField, type ITChange, type Incident, type KbArticle, type ITVendorContract, type NetworkItem, type OnboardingChecklist, type Problem } from "@/lib/stores/it-store";
 import { formatDate, formatMoney } from "@/lib/format";
 import { ownValue } from "@/lib/utils";
 
@@ -444,9 +445,9 @@ function ITReportsView() {
   const vendorContracts = useITStore((state) => state.vendorContracts);
   const itKnowledge = useApi<KnowledgeSources>(`/knowledge/sources?area=${IT_AREA}`);
   const itArticles = (itKnowledge.data?.sources ?? []).filter((source) => source.area === IT_AREA).length;
-  const softwareRequests = useITStore((state) => state.softwareRequests);
+  const softwareRequests = useApi<SoftwareRequest[]>("/it/software-requests").data;
   const networkItems = useITStore((state) => state.networkItems);
-  const itPolicies = useITStore((state) => state.itPolicies);
+  const itPolicies = useApi<ITPolicy[]>("/it/policies").data;
   const onboardingChecklists = useITStore((state) => state.onboardingChecklists);
   const problems = useITStore((state) => state.problems);
   const totalLicenceCost = licences.reduce((s, l) => s + l.annualCost, 0);
@@ -488,7 +489,7 @@ function ITReportsView() {
       ["Total licences", String(licences.length)],
       ["Annual licence cost", formatINR(totalLicenceCost)],
       ["Renewing in 30 days", String(licences.filter(renewalSoon).length)],
-      ["Software requests pending", String(softwareRequests.filter((r) => r.status === "pending" || r.status === "manager_approved").length)],
+      ["Software requests pending", softwareRequests ? String(softwareRequests.filter((r) => r.status === "pending" || r.status === "manager_approved").length) : "—"],
     ] },
     { title: "Vendors & Costs", rows: [
       ["Vendor contracts", String(vendorContracts.length)],
@@ -500,7 +501,7 @@ function ITReportsView() {
       ["IT knowledge articles", itKnowledge.data ? String(itArticles) : "…"],
       ["Network items tracked", String(networkItems.length)],
       ["Onboarding checklists open", String(onboardingChecklists.filter((c) => c.items.some((i) => !i.done)).length)],
-      ["IT policies published", String(itPolicies.length)],
+      ["IT policies published", itPolicies ? String(itPolicies.length) : "—"],
     ] },
   ];
   return (
@@ -886,54 +887,61 @@ function KnowledgeBaseView() {
 
 function SoftwareRequestsView() {
   const people = useITPeople();
-  const session = useSession();
-  const me = session.user.name ?? session.user.email ?? "You";
-  const requests = useITStore((state) => state.softwareRequests);
-  const addSoftwareRequest = useITStore((state) => state.addSoftwareRequest);
-  const decideSoftwareRequest = useITStore((state) => state.decideSoftwareRequest);
-  const provisionSoftwareRequest = useITStore((state) => state.provisionSoftwareRequest);
-  const [draft, setDraft] = React.useState({ requester: "", software: "", reason: "" });
+  const { data, error, loading, reload } = useApi<SoftwareRequest[]>("/it/software-requests");
+  const requests = data ?? [];
+  const [draft, setDraft] = React.useState({ requester_id: "", software: "", reason: "" });
+  const [saving, setSaving] = React.useState(false);
 
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    const problem = addSoftwareRequest(draft, me);
-    if (run(problem, "Software request raised")) setDraft({ requester: "", software: "", reason: "" });
+  /** One step at a time: the list is read again once the server has answered. */
+  async function step(save: Promise<string | null>, success: string) {
+    setSaving(true);
+    const saved = run(await save, success);
+    setSaving(false);
+    reload();
+    return saved;
   }
 
-  const statusLabel: Record<SoftwareRequest["status"], string> = { pending: "Pending", manager_approved: "Manager approved", it_approved: "IT approved", provisioned: "Provisioned", rejected: "Rejected" };
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (await step(requestSoftware(draft), "Software request raised")) setDraft({ requester_id: "", software: "", reason: "" });
+  }
+
+  const statusLabel: Record<SoftwareRequest["status"], string> = { pending: "Waiting for the manager's approval", manager_approved: "Waiting for IT's approval", it_approved: "IT approved", provisioned: "Provisioned", rejected: "Rejected" };
   const statusVariant = (s: SoftwareRequest["status"]) => s === "provisioned" ? "success" as const : s === "rejected" ? "danger" as const : "warning" as const;
+  const decided = (r: SoftwareRequest) => [r.raised_by && r.raised_by !== r.requester && `raised by ${r.raised_by}`, r.manager && `approved for the manager by ${r.manager}`, r.it && `approved for IT by ${r.it}`, r.rejected_by && `rejected by ${r.rejected_by}`].filter(Boolean).map((line) => ` · ${line}`).join("");
 
   return (
     <>
       <Card>
         <CardHeader><CardTitle className="text-base">Request software</CardTitle></CardHeader>
         <CardContent>
-          <form onSubmit={submit} className="grid gap-3 sm:grid-cols-4">
-            <select aria-label="Requester" className={selectClass} value={draft.requester} onChange={(e) => setDraft({ ...draft, requester: e.target.value })}><option value="">Requester…</option>{people.map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}</select>
+          <form onSubmit={(e) => void submit(e)} className="grid gap-3 sm:grid-cols-4">
+            <select aria-label="Requester" className={selectClass} value={draft.requester_id} onChange={(e) => setDraft({ ...draft, requester_id: e.target.value })}><option value="">Requester…</option>{people.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select>
             <Input aria-label="Software" placeholder="Software name" value={draft.software} onChange={(e) => setDraft({ ...draft, software: e.target.value })} />
             <Input aria-label="Reason" placeholder="Why is it needed?" value={draft.reason} onChange={(e) => setDraft({ ...draft, reason: e.target.value })} />
-            <Button type="submit" disabled={!draft.requester || draft.software.trim().length < 2}>Request</Button>
+            <Button type="submit" disabled={saving || !draft.requester_id || draft.software.trim().length < 2 || draft.reason.trim().length < 5}>Request</Button>
           </form>
         </CardContent>
       </Card>
       <Card>
         <CardContent className="grid gap-3 p-4 text-sm">
-          {requests.length === 0 ? <p className="text-muted-foreground">No software requests yet.</p> : null}
+          <p className="text-xs text-muted-foreground">Two people approve each request, one for the manager and one for IT, and neither can be the person who needs the software.</p>
+          {error ? <p className="text-danger">{error} <button type="button" className="underline" onClick={reload}>Try again</button></p> : loading && !data ? <p className="text-muted-foreground">Loading requests…</p> : requests.length === 0 ? <p className="text-muted-foreground">No software requests yet.</p> : null}
           {requests.map((r) => (
             <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3 last:border-0">
               <span>
                 <span className="font-medium">{r.number}</span> · {r.software}
-                <span className="block text-xs text-muted-foreground">{r.requester} · {r.reason} · requested {r.requestedAt}{r.decidedBy ? ` · decided by ${r.decidedBy}` : ""}</span>
+                <span className="block text-xs text-muted-foreground">{r.requester} · {r.reason} · requested {formatDate(r.raised_on)}{decided(r)}</span>
               </span>
               <span className="flex flex-wrap items-center gap-2">
                 <Badge variant={statusVariant(r.status)}>{statusLabel[r.status]}</Badge>
-                {(r.status === "pending" || r.status === "manager_approved") && (
+                {(r.status === "pending" || r.status === "manager_approved") && (r.blocked ? <span className="text-xs text-muted-foreground">{r.blocked}</span> : (
                   <>
-                    <Button size="sm" variant="secondary" onClick={() => run(decideSoftwareRequest(r.id, true, me), "Approved")}>Approve</Button>
-                    <Button size="sm" variant="ghost" onClick={() => run(decideSoftwareRequest(r.id, false, me), "Rejected")}>Reject</Button>
+                    <Button size="sm" variant="secondary" disabled={saving} onClick={() => void step(decideSoftware(r.id, true), "Approved")}>Approve</Button>
+                    <Button size="sm" variant="ghost" disabled={saving} onClick={() => void step(decideSoftware(r.id, false), "Rejected")}>Reject</Button>
                   </>
-                )}
-                {r.status === "it_approved" && <Button size="sm" onClick={() => run(provisionSoftwareRequest(r.id, me), `${r.software} provisioned for ${r.requester}`)}>Provision</Button>}
+                ))}
+                {r.status === "it_approved" && <Button size="sm" disabled={saving} onClick={() => void step(provisionSoftware(r.id), `${r.software} provisioned for ${r.requester}`)}>Provision</Button>}
               </span>
             </div>
           ))}
@@ -1124,19 +1132,18 @@ function OnboardingChecklistsView() {
 }
 
 function ITPoliciesView() {
-  const people = useITPeople();
-  const session = useSession();
-  const me = session.user.name ?? session.user.email ?? "You";
-  const policies = useITStore((state) => state.itPolicies);
-  const addITPolicy = useITStore((state) => state.addITPolicy);
-  const acknowledgePolicy = useITStore((state) => state.acknowledgePolicy);
-  const [draft, setDraft] = React.useState({ name: "", version: "1.0", effectiveDate: TODAY, body: "" });
-  const [ackPerson, setAckPerson] = React.useState<Record<string, string>>({});
+  const { data, error, loading, reload } = useApi<ITPolicy[]>("/it/policies");
+  const [draft, setDraft] = React.useState({ name: "", version: "1.0", effective_on: TODAY, body: "" });
+  const [saving, setSaving] = React.useState(false);
 
-  function submit(e: React.FormEvent) {
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
-    const problem = addITPolicy(draft, me);
-    if (run(problem, "Policy published")) setDraft({ name: "", version: "1.0", effectiveDate: TODAY, body: "" });
+    setSaving(true);
+    const published = run(await publishITPolicy(draft), "Policy published");
+    setSaving(false);
+    if (!published) return;
+    setDraft({ name: "", version: "1.0", effective_on: TODAY, body: "" });
+    reload();
   }
 
   return (
@@ -1144,40 +1151,20 @@ function ITPoliciesView() {
       <Card>
         <CardHeader><CardTitle className="text-base">Publish a policy</CardTitle></CardHeader>
         <CardContent>
-          <form onSubmit={submit} className="grid gap-3">
+          <form onSubmit={(e) => void submit(e)} className="grid gap-3">
             <div className="grid gap-3 sm:grid-cols-3">
               <Input aria-label="Policy name" placeholder="Policy name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
               <Input aria-label="Version" placeholder="Version, e.g. 1.0" value={draft.version} onChange={(e) => setDraft({ ...draft, version: e.target.value })} />
-              <Input aria-label="Effective date" type="date" value={draft.effectiveDate} onChange={(e) => setDraft({ ...draft, effectiveDate: e.target.value })} />
+              <Input aria-label="Effective date" type="date" value={draft.effective_on} onChange={(e) => setDraft({ ...draft, effective_on: e.target.value })} />
             </div>
             <textarea aria-label="Policy body" className="min-h-[100px] rounded-md border border-input bg-surface px-3 py-2 text-sm" placeholder="Write the policy…" value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
-            <Button type="submit" className="w-fit" disabled={draft.name.trim().length < 3 || draft.body.trim().length < 10}>Publish policy</Button>
+            <Button type="submit" className="w-fit" disabled={saving || !draft.version.trim() || !draft.effective_on || draft.name.trim().length < 3 || draft.body.trim().length < 10}>Publish policy</Button>
           </form>
         </CardContent>
       </Card>
-      {policies.length === 0 ? <Card><CardContent className="p-6 text-sm text-muted-foreground">No IT policies yet.</CardContent></Card> : null}
-      {policies.map((p) => (
-        <Card key={p.id}>
-          <CardHeader>
-            <CardTitle className="text-base">
-              {p.name} <span className="text-sm font-normal text-muted-foreground">· v{p.version} · effective {p.effectiveDate} · {p.acknowledgedBy.length} acknowledged</span>
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-2 text-sm">
-            <p className="whitespace-pre-wrap text-xs text-muted-foreground">{p.body}</p>
-            <div className="mt-2 flex flex-wrap gap-1">
-              {p.acknowledgedBy.map((name) => <Badge key={name} variant="success">{name}</Badge>)}
-            </div>
-            <div className="mt-2 flex items-center gap-2">
-              <select aria-label="Acknowledge as" className={selectClass} value={ackPerson[p.id] ?? ""} onChange={(e) => setAckPerson((prev) => ({ ...prev, [p.id]: e.target.value }))}>
-                <option value="">Acknowledge as…</option>
-                {people.filter((u) => !p.acknowledgedBy.includes(u.name)).map((u) => <option key={u.id} value={u.name}>{u.name}</option>)}
-              </select>
-              <Button size="sm" disabled={!ackPerson[p.id]} onClick={() => { const person = ackPerson[p.id]; if (!person) return; const problem = acknowledgePolicy(p.id, person); if (problem) toast.error(problem); else { toast.success(`${person} acknowledged ${p.name}`); setAckPerson((prev) => ({ ...prev, [p.id]: "" })); } }}>Acknowledge</Button>
-            </div>
-          </CardContent>
-        </Card>
-      ))}
+      <p className="text-xs text-muted-foreground">Everyone reads and acknowledges these in HR &amp; People, under My documents, Company policies.</p>
+      {error ? <Card><CardContent className="p-6 text-sm text-danger">{error} <button type="button" className="underline" onClick={reload}>Try again</button></CardContent></Card> : loading && !data ? <Card><CardContent className="p-6 text-sm text-muted-foreground">Loading policies…</CardContent></Card> : data?.length === 0 ? <Card><CardContent className="p-6 text-sm text-muted-foreground">No IT policies yet.</CardContent></Card> : null}
+      <ITPolicyList policies={data ?? []} onChange={reload} showPeople />
     </>
   );
 }

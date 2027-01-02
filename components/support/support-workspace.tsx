@@ -27,6 +27,8 @@ import { useSession } from "@/components/auth/session-provider";
 import { can } from "@/lib/permissions";
 import { useAppStore } from "@/lib/stores/app-store";
 import { assignSupportTicket, createSupportTicket, syncSupportTickets, withServerState, type ServerTicket } from "@/lib/support/ticket-records";
+import { minutesLeft, timeLeft, type SlaState } from "@/lib/support/sla";
+import { useNow, useSlaState } from "@/lib/support/use-sla";
 import { useApi } from "@/lib/api/use-api";
 import { apiPage, message } from "@/lib/api/client";
 import { ListPager, useCursorPages } from "@/components/crm/list-paging";
@@ -47,15 +49,7 @@ import { formatMoney } from "@/lib/format";
 const selectClass = "h-8 rounded-md border border-input bg-surface px-2 text-xs";
 const closed = (ticket: Ticket) => ticket.status === "resolved" || ticket.status === "closed";
 
-/** Tickets still needing work, with the SLA state derived from minutes remaining. */
-function slaState(ticket: Ticket) {
-  if (closed(ticket) || ticket.slaMinutesRemaining === null) return "none" as const;
-  if (ticket.slaMinutesRemaining <= 0) return "breached" as const;
-  if (ticket.slaMinutesRemaining <= 60) return "due soon" as const;
-  return "on track" as const;
-}
-
-const slaTone = (state: ReturnType<typeof slaState>) => state === "breached" ? "danger" : state === "due soon" ? "warning" : state === "on track" ? "success" : "neutral";
+const slaTone = (state: SlaState) => state === "breached" ? "danger" : state === "due soon" ? "warning" : state === "on track" ? "success" : "neutral";
 
 const comingSoon: Record<string, string> = {
 };
@@ -97,6 +91,7 @@ function useOpenTickets() {
 }
 
 function OverviewView() {
+  const slaState = useSlaState();
   const open = useOpenTickets();
   const tickets = useAppStore((state) => state.tickets);
   const counts = {
@@ -133,6 +128,7 @@ function OverviewView() {
 
 /** Customer health for every customer on the renewals list: open tickets, escalations, SLA breaches, overdue invoices and renewal timing. */
 function HealthCard() {
+  const slaState = useSlaState();
   const seesMoney = can(useSession(), "billing:manage");
   const open = useOpenTickets();
   const customers = useAppStore((state) => state.customers);
@@ -246,6 +242,7 @@ function FeedbackView() {
 
 /** Support in numbers: what is open, how service times are holding, and what customers rated. */
 function SupportReportsView() {
+  const slaState = useSlaState();
   const tickets = useAppStore((state) => state.tickets);
   const feedback = useFeedbackStore((state) => state.feedback);
   const open = tickets.filter((t) => !closed(t));
@@ -276,6 +273,7 @@ const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - D
 
 /** Renewals by contract end date: which are due within 60 days, which have lapsed, and the customer's open ticket health. */
 function RenewalsView() {
+  const slaState = useSlaState();
   const renewals = useRenewalsStore((state) => state.renewals);
   const addRenewal = useRenewalsStore((state) => state.addRenewal);
   const setContractEnd = useRenewalsStore((state) => state.setContractEnd);
@@ -353,6 +351,7 @@ function RenewalsView() {
 
 
 function QueuesView() {
+  const slaState = useSlaState();
   const session = useSession();
   const me = session.user.name ?? session.user.email ?? "You";
   const open = useOpenTickets();
@@ -420,11 +419,13 @@ const ticketSchema = z.object({
 });
 type TicketFormValues = z.infer<typeof ticketSchema>;
 
-interface TicketCounts { open: number; escalated: number; resolved: number }
+interface TicketCounts { open: number; escalated: number; resolved: number; late: number }
 
 const TICKETS_PER_PAGE = 50;
 
 function TicketsView() {
+  const now = useNow();
+  const slaState = useSlaState();
   // Conversations and SLA timers are kept on this screen only; the list itself comes from the server.
   const screenTickets = useAppStore((s) => s.tickets);
   const leadsApi = useApi<Lead[]>("/leads?limit=100&after_id=0");
@@ -488,8 +489,7 @@ function TicketsView() {
   const filtered = Boolean(search || status !== "all" || urgentOnly);
 
   const openCount = counts.data?.open ?? 0;
-  // SLA timers are kept on this screen only, so breaches are counted from the tickets here.
-  const breachedCount = screenTickets.filter((t) => !closed(t) && slaState(t) === "breached").length;
+  const breachedCount = counts.data?.late ?? 0;
   const escalatedCount = counts.data?.escalated ?? 0;
   const resolvedCount = counts.data?.resolved ?? 0;
 
@@ -600,13 +600,7 @@ function TicketsView() {
                       <TableCell><TicketStatusBadge status={ticket.status} /></TableCell>
                       <TableCell className="text-muted-foreground">{assigneeName ?? "Unassigned"}</TableCell>
                       <TableCell>
-                        {ticket.slaMinutesRemaining === null ? (
-                          <span className="text-muted-foreground">&mdash;</span>
-                        ) : (
-                          <span className={cn("font-mono", ticket.slaMinutesRemaining < 60 ? "text-danger" : ticket.slaMinutesRemaining < 240 ? "text-warning" : "text-muted-foreground")}>
-                            {ticket.slaMinutesRemaining < 60 ? `${ticket.slaMinutesRemaining}m` : `${Math.round(ticket.slaMinutesRemaining / 60)}h`}
-                          </span>
-                        )}
+                        <span className={cn("whitespace-nowrap font-mono", slaState(ticket) === "breached" ? "text-danger" : slaState(ticket) === "due soon" ? "text-warning" : "text-muted-foreground")}>{timeLeft(ticket, now)}</span>
                       </TableCell>
                       <TableCell className="text-muted-foreground">{formatRelativeTime(ticket.updatedAt)}</TableCell>
                     </TableRow>
@@ -682,10 +676,12 @@ function TicketsView() {
 
 function SlaView() {
   const open = useOpenTickets();
-  const sorted = [...open].sort((a, b) => (a.slaMinutesRemaining ?? Number.MAX_SAFE_INTEGER) - (b.slaMinutesRemaining ?? Number.MAX_SAFE_INTEGER));
+  const now = useNow();
+  const slaState = useSlaState();
+  const sorted = [...open].sort((a, b) => (minutesLeft(a, now) ?? Number.MAX_SAFE_INTEGER) - (minutesLeft(b, now) ?? Number.MAX_SAFE_INTEGER));
   return (
     <>
-      <p className="text-xs text-muted-foreground">Breached means the service time has run out. Due soon means under an hour is left. Times come from the ticket record; they are not recalculated here.</p>
+      <p className="text-xs text-muted-foreground">Breached means the service time has run out. Due soon means under an hour is left. An urgent ticket has 1 hour, a high one 4 hours and any other 8 hours from when it is opened, day and night. When one is late, the person who holds it is told, or the whole support team if nobody does.</p>
       <Card>
         <CardContent className="overflow-x-auto p-0">
           <table className="w-full min-w-[640px] text-sm">
@@ -697,7 +693,7 @@ function SlaView() {
                   <td className="px-4 py-3 font-medium">{t.number}<span className="block text-xs font-normal text-muted-foreground">{t.subject}</span></td>
                   <td className="px-4 py-3">{t.priority}</td>
                   <td className="px-4 py-3">{t.status.replaceAll("_", " ")}</td>
-                  <td className="px-4 py-3 tabular-nums">{t.slaMinutesRemaining === null ? "—" : t.slaMinutesRemaining <= 0 ? "over" : `${t.slaMinutesRemaining} min`}</td>
+                  <td className="px-4 py-3 tabular-nums">{timeLeft(t, now)}</td>
                   <td className="px-4 py-3"><Badge variant={slaTone(slaState(t)) as "neutral"}>{slaState(t)}</Badge></td>
                 </tr>
               ))}

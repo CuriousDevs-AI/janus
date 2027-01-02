@@ -22,13 +22,13 @@ const MIRRORED: Record<string, string[]> = {
   "janus.operations.v1": ["items", "batches", "movements", "adjustments", "dispatches", "returns", "transfers", "counts", "purchaseOrders", "requisitions"],
   "janus.period-lock.v1": ["lockedThrough"],
   "janus.workflow-rules.v1": ["adjustmentApprovalValue", "matchTolerancePercent"],
-  "janus.it.v1": ["changes"],
+  "janus.it.v1": ["changes", "softwareRequests", "itPolicies"],
 };
 
 /** Lists whose numbers this browser gives (lib/stores/numbering.ts); every other number is the server's. */
 const NUMBERED: Record<string, string[]> = {
   "janus.finance.v1": ["quotations", "paymentVouchers", "receiptVouchers", "contraEntries", "debitNotes", "journalEntries"],
-  "janus.it.v1": ["incidents", "helpdesk", "softwareRequests", "problems"],
+  "janus.it.v1": ["incidents", "helpdesk", "problems"],
 };
 
 /** Lists that hold one record per `of`: a second one, made on an old copy, is refused and the person told why. */

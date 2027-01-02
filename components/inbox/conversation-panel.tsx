@@ -32,7 +32,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-export function ConversationPanel({ conversationId }: { conversationId: string | undefined }) {
+/** `readOnly` shows the chat without its message box, where the answer is written elsewhere. */
+export function ConversationPanel({ conversationId, readOnly = false }: { conversationId: string | undefined; readOnly?: boolean }) {
   const conversation = useAppStore((s) => s.conversations.find((c) => c.id === conversationId));
   const allMessages = useAppStore((s) => s.messages);
   const messages = allMessages.filter((m) => m.conversationId === conversationId);
@@ -139,7 +140,7 @@ export function ConversationPanel({ conversationId }: { conversationId: string |
         </div>
       </div>
 
-      <div className="border-t border-border p-3">
+      {!readOnly && <div className="border-t border-border p-3">
         {aiDraft && (
           <div className="mx-auto mb-2 max-w-2xl rounded-md border border-accent-border bg-accent-muted p-3">
             <div className="mb-1.5 flex items-center gap-1.5">
@@ -201,7 +202,7 @@ export function ConversationPanel({ conversationId }: { conversationId: string |
             </Button>
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

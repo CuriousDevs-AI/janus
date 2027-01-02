@@ -2,6 +2,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { MINUTES_ALLOWED } from "@/lib/support/sla";
 import { followStore, workspaceStorage } from "@/lib/stores/workspace-storage";
 import { scoped } from "@/lib/company/company";
 import { newId } from "@/lib/stores/new-id";
@@ -558,7 +559,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
       status: "open",
       knowledgeUsed: [],
       actions: [],
-      slaMinutesRemaining: priority === "urgent" ? 60 : priority === "high" ? 240 : 480,
+      dueAt: new Date(Date.parse(now) + MINUTES_ALLOWED[priority] * 60_000).toISOString(),
       createdAt: now,
       updatedAt: now,
       conversationId,

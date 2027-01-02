@@ -17,7 +17,7 @@ import { useHrOrgStore } from "@/lib/stores/hr-org-store";
 import { resolveRoute } from "@/lib/hr/org";
 import { afterApproval, canDecide, findOverlap, isTeamOf, stepLabel, workingDays, type LeaveType } from "@/lib/hr/leave";
 import { useLeaveTypes } from "@/lib/hr/leave-hooks";
-import { HrEmpty, HrHistoryAction, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrToday } from "@/components/hr-people/operations-ui";
+import { HrEmpty, HrHistoryAction, HrField, HrModal, HrPanel, HrStats, HrStatus, HrTable, hrCell, hrDate, hrInputClass, hrToday, logAuthor } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole, HrLeaveRequest } from "@/lib/types";
 import { formatDateTime } from "@/lib/format";
 
@@ -261,9 +261,9 @@ function ResponseDialog({ request, onSubmit, onClose }: { request: HrLeaveReques
   </HrModal>;
 }
 
-function HistoryDialog({ request, entries, nameOf, onClose }: { request: HrLeaveRequest; entries: { id: string; actorId: string; action: string; reason: string; at: string }[]; nameOf: (id: string) => string; onClose: () => void }) {
+function HistoryDialog({ request, entries, nameOf, onClose }: { request: HrLeaveRequest; entries: { id: string; actorId: string; actorName?: string; uploadedBy?: string; action: string; reason: string; at: string }[]; nameOf: (id: string) => string; onClose: () => void }) {
   const types = useLeaveTypes();
   return <HrModal open onOpenChange={(value) => !value && onClose()} title={`${request.employeeName} · ${types.label(request.type)}`} description={`${hrDate(request.from)}${request.to !== request.from ? ` – ${hrDate(request.to)}` : ""} · ${dayText(request.days)} · ${stepLabel(request)}`}>
-    {entries.length ? <ol className="divide-y divide-border border border-border text-sm">{entries.map((item) => <li key={item.id} className="px-3 py-2"><HrHistoryAction action={item.action} reason={item.reason} /><p className="text-xs text-muted-foreground">{nameOf(item.actorId)} · {when(item.at)}</p></li>)}</ol> : <HrEmpty>No actions recorded for this request yet.</HrEmpty>}
+    {entries.length ? <ol className="divide-y divide-border border border-border text-sm">{entries.map((item) => <li key={item.id} className="px-3 py-2"><HrHistoryAction action={item.action} reason={item.reason} /><p className="text-xs text-muted-foreground">{logAuthor(item, nameOf)} · {when(item.at)}</p></li>)}</ol> : <HrEmpty>No actions recorded for this request yet.</HrEmpty>}
   </HrModal>;
 }

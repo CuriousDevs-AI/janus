@@ -5,7 +5,8 @@ customer text is exactly one of their names, emails or phones in the same compan
 any way: tickets opened before the link (0573) whose text fit more than one customer stay
 unlinked, and erasing either of them clears it, so no copy of the name outlives the erasure.
 Erasure blanks the customer and what they wrote (the description); the subject and resolution keep
-the issue with the person's names, emails and phones taken out. Number, status, priority and dates
+the issue with the person's names, emails and phones taken out, as do its notes and history;
+what was written to them goes. Number, status, priority and dates
 stay, and an unlinked ticket is linked to the erased record, so a copy of it is known for theirs.
 """
 
@@ -15,7 +16,7 @@ from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from janus_api.core.person import ERASED, PHONE_TEXT, Person
-from janus_api.support.models import SupportTicket
+from janus_api.support.models import SupportTicket, SupportTicketEntry
 
 
 def _theirs(tenant_id: int, person: Person) -> ColumnElement[bool]:
@@ -53,6 +54,18 @@ async def export_rows(db: AsyncSession, tenant_id: int, person: Person) -> list[
     rows = await db.scalars(
         select(SupportTicket).where(_theirs(tenant_id, person)).order_by(SupportTicket.id)
     )
+    tickets = rows.all()
+    said: dict[int, list[dict[str, Any]]] = {}
+    for entry in await _entries(db, tenant_id, [t.id for t in tickets]):
+        if entry.kind != "event":
+            said.setdefault(entry.ticket_id, []).append(
+                {
+                    "kind": entry.kind,
+                    "via": entry.via,
+                    "text": entry.body,
+                    "at": entry.created_at.isoformat(),
+                }
+            )
     return [
         {
             "number": t.number,
@@ -63,9 +76,25 @@ async def export_rows(db: AsyncSession, tenant_id: int, person: Person) -> list[
             "status": t.status,
             "resolution": t.resolution,
             "raised_on": t.raised_on.isoformat(),
+            "notes_and_replies": said.get(t.id, []),
         }
-        for t in rows.all()
+        for t in tickets
     ]
+
+
+async def _entries(
+    db: AsyncSession, tenant_id: int, ticket_ids: list[int]
+) -> list[SupportTicketEntry]:
+    if not ticket_ids:
+        return []
+    rows = await db.scalars(
+        select(SupportTicketEntry)
+        .where(
+            SupportTicketEntry.tenant_id == tenant_id, SupportTicketEntry.ticket_id.in_(ticket_ids)
+        )
+        .order_by(SupportTicketEntry.id)
+    )
+    return list(rows.all())
 
 
 async def erase_customer(db: AsyncSession, tenant_id: int, person: Person) -> set[str]:
@@ -74,6 +103,11 @@ async def erase_customer(db: AsyncSession, tenant_id: int, person: Person) -> se
     rows = (
         await db.scalars(select(SupportTicket).where(_theirs(tenant_id, person)).with_for_update())
     ).all()
+    customer = {t.id: t.customer for t in rows}
+    for entry in await _entries(db, tenant_id, list(customer)):
+        entry.body = (
+            ERASED if entry.kind == "reply" else person.scrub(entry.body, customer[entry.ticket_id])
+        )
     for t in rows:
         t.subject = person.scrub(t.subject, t.customer)[:200]
         t.resolution = person.scrub(t.resolution, t.customer)[:300] if t.resolution else None

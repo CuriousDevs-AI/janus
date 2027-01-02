@@ -17,9 +17,10 @@ import { payslipMonth } from "@/lib/hr/payroll";
 import { useMyPayslips } from "@/lib/hr/payroll-api";
 import { lockedMonths } from "@/components/hr-people/payroll";
 import { canDecideExpense } from "@/components/hr-people/expenses";
-import { HrEmpty, HrPanel, HrStats, hrDate, hrMoney, hrToday } from "@/components/hr-people/operations-ui";
+import { HrEmpty, HrPanel, HrStats, hrDate, hrMoney, hrToday, logAuthor } from "@/components/hr-people/operations-ui";
 import type { HrDemoRole } from "@/lib/types";
 import type { TeamAnnouncement } from "@/components/team/types";
+import type { ITPolicy } from "@/lib/it/it-records";
 import { useApi } from "@/lib/api/use-api";
 import { companyClock, formatDate } from "@/lib/format";
 const quotes = ["Small steps taken every day add up to big things.", "Good work is built from clear goals and kind teammates.", "Do the next right thing, and do it well.", "Progress matters more than perfection.", "A tidy habit today saves a scramble tomorrow.", "Ask early. Help often. Say thank you.", "Your best work starts with a calm first hour.", "Teams win when everyone knows what matters most."];
@@ -39,6 +40,7 @@ export function HrHomeView({ role, actorId }: { role: HrDemoRole; actorId: strin
   // On a real account, announcements, kudos, polls and events live in Team Chat.
   const live = useApi<TeamAnnouncement[]>("/team/announcements");
   const engageHref = "/team?workspace=team-chat";
+  const itPolicies = useApi<ITPolicy[]>("/it/policies");
   const holidays = useHolidays();
   const types = useLeaveTypes();
   const today = hrToday();
@@ -51,7 +53,7 @@ export function HrHomeView({ role, actorId }: { role: HrDemoRole; actorId: strin
   // What needs this person
   const managesAny = employees.some((item) => item.managerId === actorId);
   const toSign = documents.filter((item) => item.status !== "archived" && ["sent", "viewed", "partially_signed"].includes(item.signatureStatus) && (extras[item.id]?.signers?.length ? extras[item.id].signers!.some((signer) => signer.employeeId === actorId && ["pending", "viewed"].includes(signer.status)) : item.employeeId === actorId)).length;
-  const toAck = policies.filter((item) => item.status !== "archived" && !acknowledgements[`${item.id}:${item.version}:${actorId}`]).length;
+  const toAck = policies.filter((item) => item.status !== "archived" && !acknowledgements[`${item.id}:${item.version}:${actorId}`]).length + (itPolicies.data ?? []).filter((item) => !item.mine).length;
   const myTasks = onboardingTasks.filter((item) => item.employeeId === actorId && item.ownerRole === "employee" && item.status !== "done").length;
   const clarify = leaveRequests.filter((item) => item.employeeId === actorId && item.status === "needs_clarification").length;
   const approvals = leaveRequests.filter((item) => canDecide(item, actorId, role, settings, today).allowed).length + expenseClaims.filter((item) => canDecideExpense(item, employees.find((person) => person.id === item.employeeId), actorId, role, managesAny).allowed).length + regularisations.filter((item) => item.status === "pending" && item.employeeId !== actorId && (role === "owner" || role === "hr_manager" || employees.find((person) => person.id === item.employeeId)?.managerId === actorId)).length;
@@ -95,7 +97,7 @@ export function HrHomeView({ role, actorId }: { role: HrDemoRole; actorId: strin
   letterRequests.filter((item) => item.employeeId === actorId).forEach((item) => mine.set(item.id, item.type.toLowerCase()));
   const verbs: Record<string, string> = { approved: "approved", approved_by_manager: "approved by your manager and sent to HR", rejected: "rejected", cancelled_by_hr: "cancelled by HR", clarification_requested: "sent back with a question", marked_paid: "marked as paid", regularisation_approved: "approved", regularisation_rejected: "rejected", letter_issued: "issued. Open it in My documents", letter_declined: "declined" };
   const updates = [
-    ...audit.filter((item) => mine.has(item.recordId) && item.actorId !== actorId && verbs[item.action]).map((item) => ({ id: item.id, at: item.at, text: `Your ${mine.get(item.recordId)} was ${verbs[item.action]}.`, by: nameOf(item.actorId) })),
+    ...audit.filter((item) => mine.has(item.recordId) && item.actorId !== actorId && verbs[item.action]).map((item) => ({ id: item.id, at: item.at, text: `Your ${mine.get(item.recordId)} was ${verbs[item.action]}.`, by: logAuthor(item, nameOf) })),
     ...policyQuestions.filter((item) => item.employeeId === actorId && item.status === "answered" && item.repliedAt).map((item) => ({ id: item.id, at: item.repliedAt!, text: `HR replied to your question: "${item.question}"`, by: nameOf(item.repliedBy ?? "") })),
   ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5);
 

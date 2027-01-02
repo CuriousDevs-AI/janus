@@ -46,6 +46,7 @@ from janus_api.plugins.pulls import pull_once
 from janus_api.portfolio.alerts import add_owner_defaults
 from janus_api.portfolio.alerts import run_once as alert_once
 from janus_api.portfolio.digest import run_once as digest_once
+from janus_api.support.jobs import late_once as ticket_late_once
 from janus_api.whatsapp.phone_app import sync_once as phone_sync_once
 from janus_api.whatsapp.worker import (
     fetch_media_once,
@@ -71,6 +72,7 @@ LANES: dict[str, list[tuple[str, Job]]] = {
         ("chat_snooze", wake_once),
         ("chat_reassign", reassign_once),
         ("chat_sla", sla_alert_once),
+        ("ticket_late", ticket_late_once),
         ("activity_reminders", remind_once),
         ("morning_summary", morning_once),
         # Meta sign-ins checked about twice a day each (revoked or expiring: needs attention).

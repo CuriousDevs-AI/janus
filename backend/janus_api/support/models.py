@@ -1,15 +1,17 @@
-from datetime import date
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     Date,
+    DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -18,9 +20,9 @@ from janus_api.core.db import Base
 
 
 class SupportTicket(Base):
-    """A support ticket's number, status, assignee and resolution.
+    """A support ticket: its number, status, assignee, resolution and the time it is due.
 
-    Conversations, handoffs and SLA timers stay on the screen. `external_key` is the id the screen
+    Conversations and handoffs stay on the screen. `external_key` is the id the screen
     gives the ticket, so a ticket made before this table existed can be sent up once.
     """
 
@@ -67,3 +69,38 @@ class SupportTicket(Base):
     resolution: Mapped[str | None] = mapped_column(String(300))
     opened_by: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"))
     raised_on: Mapped[date] = mapped_column(Date)
+    # Its clock (migration 0583): due by its priority from when it was opened, or opened again;
+    # it stops when the ticket is resolved or closed. `late_alerted_at`: someone was told.
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    late_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class SupportTicketEntry(Base):
+    """One line of a ticket's history: an internal note, a reply to the customer, the solution, or
+    a step taken (assigned, escalated…). Never changed, except to erase a customer's details."""
+
+    __tablename__ = "support_ticket_entries"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key", name="uq_support_ticket_entries_key"),
+        Index("ix_support_ticket_entries_ticket", "tenant_id", "ticket_id", "id"),
+        CheckConstraint(
+            "kind IN ('event', 'note', 'reply', 'solution')", name="ck_support_ticket_entries_kind"
+        ),
+        CheckConstraint(
+            "via IN ('email', 'phone', 'whatsapp', 'in_person')",
+            name="ck_support_ticket_entries_via",
+        ),
+    )
+    tenant_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tenants.id", ondelete="CASCADE"))
+    ticket_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("support_tickets.id", ondelete="CASCADE")
+    )
+    kind: Mapped[str] = mapped_column(String(10))
+    via: Mapped[str | None] = mapped_column(String(10))
+    body: Mapped[str] = mapped_column(Text)
+    author_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    idempotency_key: Mapped[str | None] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

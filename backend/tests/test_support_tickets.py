@@ -1,7 +1,11 @@
+import os
+from datetime import UTC, datetime, timedelta
+
 import httpx
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
+from janus_api.support.jobs import late_once
 from tests.conftest import Mailbox
 from tests.helpers import Account, accept_new, invite, signup
 
@@ -44,7 +48,7 @@ async def test_ticket_is_booked_moved_assigned_and_resolved(
     assert resolved.json()["status"] == "resolved"
     assert resolved.json()["resolution"] == "Credit note issued"
 
-    twice = await client.post(f"{url}/resolve", headers=owner.headers, json={"reason": None})
+    twice = await client.post(f"{url}/resolve", headers=owner.headers, json={"reason": "Again"})
     assert twice.status_code == 409 and twice.json()["error"]["code"] == "already_resolved"
 
     listed = (await client.get("/v1/support/tickets", headers=owner.headers)).json()
@@ -234,9 +238,18 @@ async def test_the_list_is_searched_filtered_and_counted_on_the_server(
         assert created.status_code == 201, created.text
         assert created.json()["customer"] == customer
     await client.post(
-        "/v1/support/tickets/t-2/status", headers=owner.headers, json={"status": "escalated"}
+        "/v1/support/tickets/t-2/status",
+        headers=owner.headers,
+        json={"status": "escalated", "to": str(owner.user_id), "reason": "Second delay"},
     )
-    await client.post("/v1/support/tickets/t-1/resolve", headers=owner.headers, json={})
+    await client.post(
+        "/v1/support/tickets/t-1/assign",
+        headers=owner.headers,
+        json={"assignee": str(owner.user_id)},
+    )
+    await client.post(
+        "/v1/support/tickets/t-1/resolve", headers=owner.headers, json={"reason": "Sent again"}
+    )
 
     async def keys(query: str) -> tuple[list[str], str]:
         listed = await client.get(f"/v1/support/tickets?{query}", headers=owner.headers)
@@ -253,7 +266,7 @@ async def test_the_list_is_searched_filtered_and_counted_on_the_server(
     # Open urgent and high-priority tickets: the resolved urgent one is left out.
     assert await keys("urgent=true") == (["t-2"], "1")
     counts = await client.get("/v1/support/tickets/summary", headers=owner.headers)
-    assert counts.json() == {"open": 2, "escalated": 1, "resolved": 1}
+    assert counts.json() == {"open": 2, "escalated": 1, "resolved": 1, "late": 0}
 
 
 async def test_a_ticket_keeps_the_customer_it_was_opened_for(
@@ -302,3 +315,125 @@ async def test_a_ticket_keeps_the_customer_it_was_opened_for(
         },
     )
     assert foreign.status_code == 422 and foreign.json()["error"]["code"] == "customer_not_found"
+
+
+URL = "/v1/support/tickets/tck-1"
+
+
+def _key(name: str) -> dict[str, str]:
+    return {"Idempotency-Key": f"key-{name}-0001"}
+
+
+async def test_a_ticket_has_a_due_time_goes_late_once_and_stops_when_solved(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await _setup(client, mailbox)
+    worker = create_async_engine(os.environ["JANUS_TEST_WORKER_URL"])
+    factory = async_sessionmaker(worker, expire_on_commit=False)
+    ticket = (await client.get("/v1/support/tickets", headers=owner.headers)).json()[0]
+    opened, due = (datetime.fromisoformat(ticket[k]) for k in ("opened_at", "due_at"))
+    assert due - opened == timedelta(hours=4)  # high priority
+    assert not await late_once(factory)
+
+    async with admin_engine.begin() as admin:
+        await admin.execute(text("UPDATE support_tickets SET due_at = now() - interval '1 hour'"))
+    counts = (await client.get("/v1/support/tickets/summary", headers=owner.headers)).json()
+    assert counts["late"] == 1
+    assert await late_once(factory)
+    assert not await late_once(factory)
+    await worker.dispose()
+    told = (await client.get("/v1/notifications", headers=owner.headers)).json()["items"]
+    assert [r["title"] for r in told] == ["Ticket #1001 is late"]
+
+    me = str(owner.user_id)
+    await client.post(f"{URL}/assign", headers=owner.headers, json={"assignee": me})
+    done = await client.post(
+        f"{URL}/resolve", headers=owner.headers, json={"reason": "Credit note sent"}
+    )
+    assert done.status_code == 200 and done.json()["resolved_at"]
+    counts = (await client.get("/v1/support/tickets/summary", headers=owner.headers)).json()
+    assert counts["late"] == 0
+    again = await client.post(f"{URL}/status", headers=owner.headers, json={"status": "open"})
+    assert again.json()["resolved_at"] is None
+    assert datetime.fromisoformat(again.json()["due_at"]) > datetime.now(UTC)
+
+
+async def test_notes_replies_solution_and_every_step_are_in_the_history(
+    client: httpx.AsyncClient, mailbox: Mailbox
+) -> None:
+    owner = await _setup(client, mailbox)
+    h = owner.headers
+    me = str(owner.user_id)
+    for _ in range(2):  # a retry writes it once
+        note = await client.post(
+            f"{URL}/notes", headers={**h, **_key("note")}, json={"text": "Checked the quote"}
+        )
+        assert note.status_code == 201, note.text
+    called = await client.post(
+        f"{URL}/replies",
+        headers={**h, **_key("call")},
+        json={"text": "Told them a credit note is coming", "via": "phone"},
+    )
+    assert called.status_code == 201 and called.json()["delivered"] is True
+    unlinked = await client.post(
+        f"{URL}/replies", headers={**h, **_key("mail")}, json={"text": "Hello", "via": "email"}
+    )
+    assert unlinked.status_code == 409 and unlinked.json()["error"]["code"] == "no_customer"
+
+    # Escalating says to whom and why; solving needs an owner and a solution.
+    blank = await client.post(f"{URL}/status", headers=h, json={"status": "escalated"})
+    assert blank.status_code == 422
+    unowned = await client.post(f"{URL}/resolve", headers=h, json={"reason": "Credit note sent"})
+    assert unowned.status_code == 409 and unowned.json()["error"]["code"] == "no_owner"
+    escalated = await client.post(
+        f"{URL}/status",
+        headers=h,
+        json={"status": "escalated", "to": me, "reason": "Needs a credit note"},
+    )
+    assert escalated.status_code == 200 and escalated.json()["assignee"] == me
+    empty = await client.post(f"{URL}/resolve", headers=h, json={"reason": " "})
+    assert empty.status_code == 422
+    closed = await client.post(f"{URL}/status", headers=h, json={"status": "closed"})
+    assert closed.status_code == 422
+    await client.post(f"{URL}/resolve", headers=h, json={"reason": "Credit note sent"})
+
+    history = (await client.get(f"{URL}/history", headers=h)).json()
+    assert [(e["kind"], e["via"], e["text"]) for e in history] == [
+        ("event", None, "Opened the ticket"),
+        ("note", None, "Checked the quote"),
+        ("reply", "phone", "Told them a credit note is coming"),
+        ("event", None, f"Escalated to {history[0]['author']}: Needs a credit note"),
+        ("solution", None, "Credit note sent"),
+    ]
+    assert all(e["author"] for e in history)
+
+
+async def test_an_emailed_reply_reaches_the_customer_of_the_ticket(
+    client: httpx.AsyncClient, mailbox: Mailbox, admin_engine: AsyncEngine
+) -> None:
+    owner = await _setup(client, mailbox)
+    async with admin_engine.begin() as admin:
+        contact = await admin.scalar(
+            text(
+                "INSERT INTO contacts (tenant_id, name, email, company)"
+                " SELECT tenant_id, 'Kavya', 'kavya@example.com', '' FROM support_tickets"
+                " RETURNING id"
+            )
+        )
+        await admin.execute(text("UPDATE support_tickets SET contact_id = :c"), {"c": contact})
+    sent = await client.post(
+        f"{URL}/replies",
+        headers={**owner.headers, **_key("mail")},
+        json={"text": "Your credit note is on its way.", "via": "email"},
+    )
+    assert sent.status_code == 201, sent.text
+    # Not the live system: said so, never claimed as delivered.
+    assert sent.json()["delivered"] is False
+    async with admin_engine.begin() as admin:
+        await admin.execute(text("UPDATE contacts SET do_not_contact = true"))
+    refused = await client.post(
+        f"{URL}/replies",
+        headers={**owner.headers, **_key("mail2")},
+        json={"text": "Hello again", "via": "email"},
+    )
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "do_not_contact"

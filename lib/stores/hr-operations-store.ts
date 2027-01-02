@@ -6,7 +6,8 @@ import { hrStorage } from "@/lib/stores/hr-browser";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { HrAssetRequest, HrLoan, HrRosterRow, HrShift, HrShiftSwap, HrTaxDeclaration, HrTrainingAssignment, HrTrainingProgram } from "@/lib/types";
 
-export interface HrOperationAudit { id: string; recordId: string; actorId: string; action: string; reason: string; at: string }
+/** A step in HR's log. Who (`actorId`, `actorName`) and when are the server's; `uploadedBy` marks one from before it kept them. */
+export interface HrOperationAudit { id: string; recordId: string; actorId: string; actorName?: string; uploadedBy?: string; action: string; reason: string; at: string }
 /** One kind of leave HR offers. `days: null` means no yearly limit. `approval: "default"` follows the company chain. */
 export interface HrLeaveTypeConfig { id: string; name: string; days: number | null; paid: boolean; active: boolean; approval: "default" | "manager" | "manager_hr" | "hr"; documentAfterDays: number | null }
 /** HR adding or removing days from someone's balance, with a reason. Negative days take days away. */

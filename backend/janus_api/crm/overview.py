@@ -755,6 +755,112 @@ async def request_decided(
     )
 
 
+async def ticket_notice(
+    db: AsyncSession,
+    tenant_id: int,
+    to: int,
+    title: str,
+    link: str,
+    *,
+    body: str,
+    record_id: int,
+    actor_id: int | None = None,
+) -> None:
+    """Tells someone a support ticket was given to them, or is late."""
+    from janus_api.crm.notifications import tell
+
+    await tell(
+        db,
+        tenant_id,
+        to,
+        "support_ticket",
+        title,
+        link,
+        body=body,
+        actor_id=actor_id,
+        record_id=record_id,
+    )
+
+
+async def email_reply(
+    db: AsyncSession,
+    tenant_id: int,
+    contact_id: int,
+    *,
+    subject: str,
+    text: str,
+    sender_id: int,
+    client_key: str,
+) -> bool:
+    """Emails a customer an answer to something they asked, from the company's mailbox and into
+    their chat. An answer is not marketing, so an unsubscribe does not stop it; asking not to be
+    contacted, or a bounced address, does. Refuses with the reason when it cannot go. False when
+    this is not the live system: it is printed in the server log and never delivered."""
+    from janus_api.backup import sandbox
+    from janus_api.channels.models import SuppressionEntry
+    from janus_api.core import email
+    from janus_api.core.config import get_settings
+    from janus_api.core.errors import ApiError
+    from janus_api.core.security import random_token
+    from janus_api.crm import sequences_send as send
+
+    contact = await db.scalar(
+        select(Contact).where(Contact.tenant_id == tenant_id, Contact.id == contact_id)
+    )
+    if contact is None or contact.erased_at is not None:
+        raise ApiError("customer_not_found", "This customer's record is gone.", 409)
+    if contact.do_not_contact:
+        raise ApiError("do_not_contact", "The customer asked not to be contacted.", 409)
+    if not contact.email:
+        raise ApiError("no_email", "The customer has no email address.", 409)
+    bounced = await db.scalar(
+        select(SuppressionEntry.id)
+        .where(
+            SuppressionEntry.tenant_id == tenant_id,
+            SuppressionEntry.recipient == contact.email.lower(),
+            SuppressionEntry.reason == "bounce",
+        )
+        .limit(1)
+    )
+    if bounced is not None:
+        raise ApiError("email_bounced", "Emails to this customer's address bounce.", 409)
+    if await sandbox.is_sandbox(db, tenant_id):
+        raise ApiError("sandbox", sandbox.NOT_SENT, 409)
+    if get_settings().environment != "production":
+        sender = (
+            email.get_sender()
+            if get_settings().email_backend == "console"
+            else email.ConsoleEmailSender()
+        )
+        await sender.send(contact.email, subject, text)
+        return False
+    account = await send.channel_account(db, "email", None)
+    if account is None or not await send.is_connected(db, account):
+        raise ApiError(
+            "mailbox_not_connected", "Connect a mailbox in Plugins to email customers.", 409
+        )
+    thread = await send.thread_for(db, account, contact, None)
+    domain = (account.provider_config.get("from_address", "").rsplit("@", 1) + ["janus.local"])[1]
+    await send._put(
+        db,
+        thread,
+        kind="email",
+        body=text,
+        payload={
+            "type": "email",
+            "to": contact.email,
+            "subject": subject,
+            "text": text,
+            "message_id": f"<janus.{random_token()[:24]}@{domain}>",
+            "headers": {},
+        },
+        sender_id=sender_id,
+        client_key=client_key,
+        label="Support ticket",
+    )
+    return True
+
+
 async def open_work(db: AsyncSession, tenant_id: int, user_id: int) -> dict[str, int]:
     """What a person still has open (crm.handover)."""
     from janus_api.crm import handover

@@ -60,6 +60,7 @@ Kind = Literal[
     "tasks_withdrawn",
     "task_assigned",
     "request_decided",
+    "support_ticket",
 ]
 WS = "workspace=crm-sales"
 # A browser notification about something that happened long ago (the worker was down) is noise.

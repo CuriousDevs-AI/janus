@@ -571,7 +571,10 @@ export interface Ticket {
   aiConfidence?: number;
   knowledgeUsed: string[];
   actions: TicketAction[];
-  slaMinutesRemaining: number | null;
+  /** When it must be solved by, from the server; its clock stops once it is resolved or closed. */
+  dueAt: string | null;
+  /** The customer's name as written on the ticket. */
+  customerName?: string;
   createdAt: string;
   updatedAt: string;
   resolvedAt?: string;

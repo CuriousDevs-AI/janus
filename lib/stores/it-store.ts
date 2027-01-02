@@ -58,7 +58,6 @@ export interface AuditEntry { id: string; at: string; ts?: string; by: string; t
 
 export interface KbArticle { id: string; title: string; category: (typeof KB_CATEGORIES)[number]; body: string; createdBy: string; createdAt: string; views: number }
 
-export interface SoftwareRequest { id: string; number: string; requester: string; software: string; reason: string; status: "pending" | "manager_approved" | "it_approved" | "provisioned" | "rejected"; requestedAt: string; decidedBy: string | null }
 
 export interface ITVendorContract { id: string; vendor: string; type: "AMC" | "SaaS" | "ISP" | "Hardware" | "Other"; contactPerson: string; phone: string; email: string; contractStart: string; contractEnd: string; annualCost: number; notes: string }
 
@@ -66,11 +65,10 @@ export interface NetworkItem { id: string; name: string; type: "Domain" | "SSL" 
 
 export interface OnboardingChecklist { id: string; employeeName: string; joiningDate: string; items: { label: string; done: boolean; doneBy: string | null; doneAt: string | null }[]; createdBy: string }
 
-export interface ITPolicy { id: string; name: string; version: string; effectiveDate: string; body: string; acknowledgedBy: string[] }
 
 export interface Problem { id: string; number: string; title: string; description: string; status: "open" | "root-cause-identified" | "resolved"; incidentIds: string[]; rootCause: string; workaround: string; createdBy: string; createdAt: string }
 
-type SeedKeys = "assets" | "access" | "licences" | "log" | "helpdesk" | "incidents" | "changes" | "monitors" | "offboarded" | "kbArticles" | "softwareRequests" | "vendorContracts" | "networkItems" | "onboardingChecklists" | "itPolicies" | "problems" | "customFields";
+type SeedKeys = "assets" | "access" | "licences" | "log" | "helpdesk" | "incidents" | "changes" | "monitors" | "offboarded" | "kbArticles" | "vendorContracts" | "networkItems" | "onboardingChecklists" | "problems" | "customFields";
 
 interface ITState {
   assets: Asset[];
@@ -83,11 +81,9 @@ interface ITState {
   changes: ITChange[];
   offboarded: string[];
   kbArticles: KbArticle[];
-  softwareRequests: SoftwareRequest[];
   vendorContracts: ITVendorContract[];
   networkItems: NetworkItem[];
   onboardingChecklists: OnboardingChecklist[];
-  itPolicies: ITPolicy[];
   problems: Problem[];
   customFields: CustomField[];
   addCustomField: (input: Omit<CustomField, "id">, by: string) => string | null;
@@ -117,16 +113,11 @@ interface ITState {
   addTicketComment: (ticketId: string, text: string, internal: boolean, by: string) => string | null;
   logMaintenance: (assetId: string, note: string, by: string) => string | null;
   addKbArticle: (input: Omit<KbArticle, "id" | "views" | "createdAt">, by: string) => string | null;
-  addSoftwareRequest: (input: { requester: string; software: string; reason: string }, by: string) => string | null;
-  decideSoftwareRequest: (id: string, approve: boolean, by: string) => string | null;
-  provisionSoftwareRequest: (id: string, by: string) => string | null;
   addVendorContract: (input: Omit<ITVendorContract, "id">, by: string) => string | null;
   addNetworkItem: (input: Omit<NetworkItem, "id">, by: string) => string | null;
   removeNetworkItem: (id: string, by: string) => string | null;
   addOnboarding: (input: { employeeName: string; joiningDate: string }, by: string) => string | null;
   toggleOnboardingItem: (checklistId: string, index: number, by: string) => string | null;
-  addITPolicy: (input: Omit<ITPolicy, "id" | "acknowledgedBy">, by: string) => string | null;
-  acknowledgePolicy: (id: string, person: string) => string | null;
   rateSatisfaction: (ticketId: string, rating: number) => string | null;
   escalateTicket: (ticketId: string, person: string, by: string) => string | null;
   reopenTicket: (ticketId: string, by: string) => string | null;
@@ -135,7 +126,7 @@ interface ITState {
   linkIncidentToProblem: (problemId: string, incidentId: string, by: string) => string | null;
 }
 
-const seed = (): Pick<ITState, SeedKeys> => ({ assets: [], access: [], licences: [], log: [], helpdesk: [], incidents: [], changes: [], monitors: [], offboarded: [], kbArticles: [], softwareRequests: [], vendorContracts: [], networkItems: [], onboardingChecklists: [], itPolicies: [], problems: [], customFields: [] });
+const seed = (): Pick<ITState, SeedKeys> => ({ assets: [], access: [], licences: [], log: [], helpdesk: [], incidents: [], changes: [], monitors: [], offboarded: [], kbArticles: [], vendorContracts: [], networkItems: [], onboardingChecklists: [], problems: [], customFields: [] });
 
 /** Renewal due inside the next 30 days. */
 export function renewalSoon(licence: Licence) {
@@ -422,36 +413,6 @@ export const useITStore = create<ITState>()(
           set((state) => ({ kbArticles: [article, ...state.kbArticles], log: [record(by, `Published KB article: ${article.title}`), ...state.log] }));
           return null;
         },
-        addSoftwareRequest: (input, by) => {
-          if (!input.requester) return "Choose who needs the software.";
-          if (input.software.trim().length < 2) return "Name the software.";
-          if (input.reason.trim().length < 5) return "Explain why the software is needed.";
-          const number = `SW-${nextInSeries(get().softwareRequests, 1001)}`;
-          const req: SoftwareRequest = { id: newId("sw"), number, requester: input.requester, software: input.software.trim(), reason: input.reason.trim(), status: "pending", requestedAt: TODAY, decidedBy: null };
-          set((state) => ({ softwareRequests: [req, ...state.softwareRequests], log: [record(by, `${number}: ${input.requester} requested ${req.software}`), ...state.log] }));
-          return null;
-        },
-        decideSoftwareRequest: (id, approve, by) => {
-          const req = get().softwareRequests.find((r) => r.id === id);
-          if (!req) return "Request not found.";
-          if (req.status !== "pending" && req.status !== "manager_approved") return "This request has already been decided.";
-          const nextStatus = approve ? (req.status === "pending" ? "manager_approved" : "it_approved") : "rejected";
-          set((state) => ({
-            softwareRequests: state.softwareRequests.map((r) => r.id === id ? { ...r, status: nextStatus, decidedBy: by } : r),
-            log: [record(by, `${approve ? "Approved" : "Rejected"} ${req.number} (${req.software})`), ...state.log],
-          }));
-          return null;
-        },
-        provisionSoftwareRequest: (id, by) => {
-          const req = get().softwareRequests.find((r) => r.id === id);
-          if (!req) return "Request not found.";
-          if (req.status !== "it_approved") return "Only IT-approved requests can be provisioned.";
-          set((state) => ({
-            softwareRequests: state.softwareRequests.map((r) => r.id === id ? { ...r, status: "provisioned" } : r),
-            log: [record(by, `Provisioned ${req.software} for ${req.requester}`), ...state.log],
-          }));
-          return null;
-        },
         addVendorContract: (input, by) => {
           if (input.vendor.trim().length < 2) return "Enter the vendor name.";
           if (!input.contractEnd) return "Enter the contract end date.";
@@ -491,23 +452,6 @@ export const useITStore = create<ITState>()(
           set((state) => ({
             onboardingChecklists: state.onboardingChecklists.map((c) => c.id === checklistId ? { ...c, items: c.items.map((it, i) => i === index ? updated : it) } : c),
             log: [record(by, `${updated.done ? "Completed" : "Unchecked"} "${updated.label}" for ${cl.employeeName}`), ...state.log],
-          }));
-          return null;
-        },
-        addITPolicy: (input, by) => {
-          if (input.name.trim().length < 3) return "Enter the policy name.";
-          if (input.body.trim().length < 10) return "Write at least a short policy body.";
-          const policy: ITPolicy = { ...input, id: newId("pol"), name: input.name.trim(), body: input.body.trim(), acknowledgedBy: [] };
-          set((state) => ({ itPolicies: [...state.itPolicies, policy], log: [record(by, `Published IT policy: ${policy.name} v${policy.version}`), ...state.log] }));
-          return null;
-        },
-        acknowledgePolicy: (id, person) => {
-          const policy = get().itPolicies.find((p) => p.id === id);
-          if (!policy) return "Policy not found.";
-          if (policy.acknowledgedBy.includes(person)) return `${person} has already acknowledged this policy.`;
-          set((state) => ({
-            itPolicies: state.itPolicies.map((p) => p.id === id ? { ...p, acknowledgedBy: [...p.acknowledgedBy, person] } : p),
-            log: [{ id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, at: TODAY, ts: new Date().toISOString(), by: person, text: `Acknowledged ${policy.name}` }, ...state.log],
           }));
           return null;
         },

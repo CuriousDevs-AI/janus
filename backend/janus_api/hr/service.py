@@ -22,6 +22,7 @@ and payroll months, which everyone sees without the company's totals so payslips
 months are final.
 """
 
+import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -46,6 +47,9 @@ PAY_FIELDS = ("salaryMonthly", "salaryHistory")
 PRIVATE_FIELDS = ("pan", "uan", "bankName", "bankAccountLast4", "taxRegime")
 RUN_TOTALS = ("gross", "deductions", "net", "deltaPercent", "issueCount", "employeeCount")
 COMPANY = "company"
+# HR's own log of who did what: written by the server, never changed or deleted.
+LOG = "audit"
+LOG_STEP = re.compile(r"^[a-z][a-z0-9_]{1,59}$")
 
 SCOPES: dict[str, str] = {
     "employee": "directory",
@@ -384,6 +388,8 @@ async def save(
         raise ApiError(
             "version_conflict", "Someone else changed this record. Reload to see it.", 409
         )
+    if kind == LOG:
+        data = await _log_entry(db, actor, key, data, existing)
     subject = await _subject_of(db, tenant_id, kind, key, data)
     if not _has(actor, FULL) and kind in RULES:
         data = await _check_personal(db, actor, kind, data, subject, existing)
@@ -535,6 +541,45 @@ async def _with_current_pay(
     return {**data, "before": before}
 
 
+async def _log_entry(
+    db: Db, actor: Actor, key: str, data: dict[str, Any], existing: HrRecord | None
+) -> dict[str, Any]:
+    """An entry of the HR log as the server writes it. Everyone's steps are logged, so anyone adds
+    one, but who did it and when are the server's, never the screen's; nobody, HR included,
+    changes one, and only HR reads them."""
+    if existing is not None:
+        raise ApiError("hr_forbidden", "The HR log cannot be changed.", 403)
+    step = str(data.get("action", ""))
+    if not LOG_STEP.match(step):
+        raise ApiError("hr_log_step", "An HR log entry names its step.", 422)
+    record_id = str(data.get("recordId", ""))[:80]
+    me = await _me(db, actor)
+    if not _has(actor, FULL):
+        about = await db.scalar(
+            select(HrRecord).where(
+                HrRecord.tenant_id == actor.session.tenant_id,
+                HrRecord.kind.in_(tuple(TRAIL_SUBJECTS)),
+                HrRecord.key == record_id,
+            )
+        )
+        if (
+            about is not None
+            and about.subject != me
+            and me not in about.approvers
+            and about.subject not in await _reports(db, actor, me)
+        ):
+            raise ApiError("hr_forbidden", "You cannot log a step on someone else's record.", 403)
+    return {
+        "id": key,
+        "recordId": record_id,
+        "action": step,
+        "reason": str(data.get("reason", ""))[:500],
+        "actorId": me or f"user-{actor.user.id}",
+        "actorName": actor.user.name,
+        "at": datetime.now(UTC).isoformat(),
+    }
+
+
 async def _check_write(
     db: Db,
     actor: Actor,
@@ -546,10 +591,7 @@ async def _check_write(
     """Refuses a save this person may not make. True when they are deciding someone's request."""
     if kind == "employee":
         raise ApiError("hr_forbidden", "Only HR can add or change employee records.", 403)
-    if kind == "audit":
-        # Everyone's actions are logged; anyone adds an entry, nobody but HR reads or changes one.
-        if existing is not None:
-            raise ApiError("hr_forbidden", "The HR log cannot be changed.", 403)
+    if kind == LOG:
         return False
     if kind not in SELF_SERVICE:
         raise ApiError("hr_forbidden", "Only HR can change this.", 403)
@@ -591,6 +633,8 @@ async def _check_write(
 
 
 async def delete(db: Db, actor: Actor, kind: str, key: str) -> None:
+    if kind == LOG:
+        raise ApiError("hr_forbidden", "Nobody can delete from the HR log.", 403)
     row = await db.scalar(
         select(HrRecord).where(
             HrRecord.tenant_id == actor.session.tenant_id,
@@ -654,6 +698,10 @@ async def seed(db: Db, actor: Actor, body: schemas.BatchIn) -> schemas.RecordsOu
             if kind == "config" and key in settings:
                 continue
             seen.add((kind, key))
+            if kind == LOG:
+                # From a browser, from before the server kept the log: marked with who uploaded it,
+                # since nobody can check what it says.
+                item = {**item, "uploadedBy": actor.user.name}
             try:
                 subject = await _subject_of(db, tenant_id, kind, key, item)
             except ApiError:

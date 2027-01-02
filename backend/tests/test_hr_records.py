@@ -214,11 +214,19 @@ async def test_the_first_upload_adds_missing_kinds_only_and_only_by_hr(
     assert refused.status_code == 403
 
 
-async def test_anyone_adds_to_the_hr_log_but_only_hr_reads_it(
+async def test_the_server_writes_the_hr_log_and_nobody_changes_it(
     client: httpx.AsyncClient, mailbox: Mailbox
 ) -> None:
     owner, _, asha, _ = await _company(client, mailbox)
-    entry = {"id": "audit-1", "action": "withdrawn", "recordId": "leave-x"}
+    entry = {
+        "id": "audit-1",
+        "action": "withdrawn",
+        "recordId": "leave-x",
+        # A made-up name and day are not kept.
+        "actorId": "emp-001",
+        "actorName": "Shalini Rao",
+        "at": "2026-01-05T09:00:00Z",
+    }
     assert (await _save(client, asha, "audit", "audit-1", entry)).status_code == 200
     assert (
         await _save(client, asha, "audit", "audit-1", {**entry, "action": "x"}, 1)
@@ -226,6 +234,22 @@ async def test_anyone_adds_to_the_hr_log_but_only_hr_reads_it(
     assert (await client.get("/v1/hr/records", headers=asha)).json()["records"]["audit"] == []
     log = (await client.get("/v1/hr/records", headers=owner.headers)).json()["records"]["audit"]
     assert [item["key"] for item in log] == ["audit-1"]
+    kept = log[0]["data"]
+    me = (await client.get("/v1/hr/records", headers=asha)).json()["me"]
+    assert kept["actorId"] == me != "emp-001" and kept["actorName"] != "Shalini Rao"
+    assert not kept["at"].startswith("2026-01-05")
+
+    # Words of their own are not a step, and a step on a colleague's record is not theirs to log.
+    words = {"id": "audit-2", "action": "Shalini Rao approved it", "recordId": "leave-x"}
+    assert (await _save(client, asha, "audit", "audit-2", words)).status_code == 422
+    other = {"id": "audit-3", "action": "rejected", "recordId": "leave-meera"}
+    assert (await _save(client, asha, "audit", "audit-3", other)).status_code == 403
+
+    # Not even HR changes or deletes an entry.
+    changed = await _save(client, owner.headers, "audit", "audit-1", {**entry, "action": "x1"}, 1)
+    assert changed.status_code == 403
+    gone = await client.delete("/v1/hr/records/audit/audit-1", headers=owner.headers)
+    assert gone.status_code == 403
 
 
 async def test_a_member_without_an_employee_record_cannot_ask_for_leave(

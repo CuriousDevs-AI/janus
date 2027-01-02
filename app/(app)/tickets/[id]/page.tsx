@@ -10,9 +10,9 @@ import {
   CheckCircle2,
   ArrowUpCircle,
   XCircle,
+  RotateCcw,
   UserRound,
   Send,
-  Edit3,
   ArrowUpRight,
   Clock,
   MessageSquare,
@@ -25,11 +25,15 @@ import { customersFromLeads } from "@/lib/crm/customers-from-leads";
 import { message } from "@/lib/api/client";
 import {
   assignSupportTicket,
-  resolveSupportTicket,
-  setSupportTicketStatus,
+  closeSupportTicket,
+  reopenSupportTicket,
   syncSupportTickets,
   takeOverSupportTicket,
 } from "@/lib/support/ticket-records";
+import { TicketHistory } from "@/components/support/ticket-history";
+import { TicketStepDialog, type TicketStep } from "@/components/support/ticket-step-dialog";
+import { slaStateAt, timeLeft } from "@/lib/support/sla";
+import { useNow } from "@/lib/support/use-sla";
 import { useSession } from "@/components/auth/session-provider";
 import { CustomerAvatar } from "@/components/shared/customer-avatar";
 import { TicketStatusBadge, TicketPriorityBadge } from "@/components/shared/status-badge";
@@ -49,11 +53,14 @@ import { TicketsNotAvailable, useCanWorkTickets } from "@/components/support/tic
 function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const session = useSession();
+  const now = useNow();
+  const [step, setStep] = React.useState<TicketStep | null>(null);
   const access = useCrmAccess();
   const found = useAppStore((s) => s.tickets.find((t) => t.id === id));
   const ticket = found && access.ticketVisible(found) ? found : undefined;
   const leadsApi = useApi<Lead[]>("/leads?limit=100&after_id=0");
   const customer = customersFromLeads(leadsApi.data ?? []).find((c) => c.id === ticket?.customerId);
+  const messages = useAppStore((s) => s.messages);
   const ticketsStore = useAppStore((s) => s.tickets);
   const otherTickets = ticket?.customerId ? ticketsStore.filter((t) => t.customerId === ticket.customerId && t.id !== ticket.id) : [];
   const company = useCompany(customer?.companyId);
@@ -80,6 +87,11 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
   const showHandoff = !!ticket.handoff && !["resolved", "closed"].includes(ticket.status);
   const showAiSupport = !showHandoff && ["open", "ai_handling", "waiting_customer"].includes(ticket.status) && ticket.aiConfidence !== undefined;
 
+  const done = ticket.status === "resolved" || ticket.status === "closed";
+  const late = slaStateAt(ticket, now);
+  // A chat nobody has written in is not shown: the ticket's own replies and history are below.
+  const hasChat = messages.some((item) => item.conversationId === ticket.conversationId);
+
   return (
     <div className="mx-auto flex max-w-[1400px] flex-col gap-5 px-6 py-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -98,10 +110,10 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
         </div>
         <div className="flex items-center gap-2">
           <TicketPriorityBadge priority={ticket.priority} />
-          {ticket.slaMinutesRemaining !== null && (
-            <span className={cn("flex items-center gap-1 text-[12px]", ticket.slaMinutesRemaining < 60 ? "text-danger" : "text-muted-foreground")}>
+          {!done && (
+            <span className={cn("flex items-center gap-1 text-[12px]", late === "breached" ? "font-medium text-danger" : late === "due soon" ? "text-warning" : "text-muted-foreground")} title={ticket.dueAt ? `Due ${formatDateTime(ticket.dueAt)}` : undefined}>
               <Clock className="size-3.5" />
-              {ticket.slaMinutesRemaining < 60 ? `${ticket.slaMinutesRemaining}m` : `${Math.round(ticket.slaMinutesRemaining / 60)}h`} remaining
+              {timeLeft(ticket, now)}
             </span>
           )}
         </div>
@@ -111,10 +123,8 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
         <Button
           size="sm"
           variant="secondary"
-          disabled={ticket.status === "resolved" || ticket.status === "closed"}
-          onClick={() => {
-            void resolveSupportTicket(ticket.id).then((error) => (error ? toast.error(error) : toast.success("Ticket resolved")));
-          }}
+          disabled={done}
+          onClick={() => setStep("resolve")}
         >
           <CheckCircle2 className="size-3.5" />
           Resolve
@@ -122,10 +132,8 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
         <Button
           size="sm"
           variant="secondary"
-          disabled={ticket.status === "escalated"}
-          onClick={() => {
-            void setSupportTicketStatus(ticket.id, "escalated").then((error) => (error ? toast.error(error) : toast("Ticket escalated to a human agent")));
-          }}
+          disabled={done}
+          onClick={() => setStep("escalate")}
         >
           <ArrowUpCircle className="size-3.5" />
           Escalate
@@ -151,12 +159,20 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
           variant="ghost"
           disabled={ticket.status === "closed"}
           onClick={() => {
-            void setSupportTicketStatus(ticket.id, "closed").then((error) => (error ? toast.error(error) : toast.success("Ticket closed")));
+            // A resolved one already says how it was solved.
+            if (ticket.status !== "resolved") setStep("close");
+            else void closeSupportTicket(ticket.id).then((error) => (error ? toast.error(error) : toast.success("Ticket closed")));
           }}
         >
           <XCircle className="size-3.5" />
           Close
         </Button>
+        {done && (
+          <Button size="sm" variant="ghost" onClick={() => { void reopenSupportTicket(ticket.id).then((error) => (error ? toast.error(error) : toast.success("Ticket opened again"))); }}>
+            <RotateCcw className="size-3.5" />
+            Reopen
+          </Button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1fr_320px]">
@@ -231,20 +247,14 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
                 {ticket.aiConfidence !== undefined && <AIConfidence value={ticket.aiConfidence} />}
               </div>
               <div className="mt-3 flex items-center gap-2">
-                <Button size="sm" variant="secondary" onClick={() => toast.success("Response sent")}>
+                <Button size="sm" variant="secondary" onClick={() => document.getElementById("ticket-message")?.focus()}>
                   <Send className="size-3.5" />
-                  Send
-                </Button>
-                <Button size="sm" variant="secondary" onClick={() => toast("Editing isn't available yet")}>
-                  <Edit3 className="size-3.5" />
-                  Edit
+                  Reply
                 </Button>
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => {
-                    void setSupportTicketStatus(ticket.id, "escalated").then((error) => (error ? toast.error(error) : toast("Escalated to a human agent")));
-                  }}
+                  onClick={() => setStep("escalate")}
                 >
                   <ArrowUpCircle className="size-3.5" />
                   Escalate
@@ -253,15 +263,17 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
             </div>
           )}
 
-          {ticket.conversationId ? (
+          <TicketHistory key={ticket.id} ticket={ticket} />
+
+          {ticket.conversationId && hasChat ? (
             <div className="h-[360px] overflow-hidden rounded-lg border border-border sm:h-[560px]">
-              <ConversationPanel conversationId={ticket.conversationId} />
+              <ConversationPanel conversationId={ticket.conversationId} readOnly />
             </div>
           ) : (
             <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border p-8 text-center">
               <MessageSquare className="size-5 text-muted-foreground" />
               <p className="text-sm font-medium">No chat behind this ticket</p>
-              <p className="max-w-sm text-xs text-muted-foreground">It was opened by hand, so there is no conversation to show. Notes and status changes appear in the history.</p>
+              <p className="max-w-sm text-xs text-muted-foreground">It was opened by hand, so there is no conversation to show. Its replies, notes and steps are in the history above.</p>
             </div>
           )}
         </div>
@@ -277,7 +289,7 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
                 </Link>
                 <p className="text-[11px] text-muted-foreground">{company?.name}</p>
               </div>
-            </div> : <p className="text-[13px] text-muted-foreground">Not recorded with this ticket.</p>}
+            </div> : <p className="text-[13px] text-muted-foreground">{ticket.customerName ?? "Not recorded with this ticket."}</p>}
             <div className="mt-3 flex flex-col gap-1.5 text-[12px]">
               <div className="flex justify-between"><span className="text-muted-foreground">Assignee</span><span className="text-foreground">{assignee?.name ?? "Unassigned"}</span></div>
               <div className="flex justify-between"><span className="text-muted-foreground">Created</span><span className="text-foreground">{formatDateTime(ticket.createdAt)}</span></div>
@@ -317,6 +329,7 @@ function TicketDetailPageContent({ params }: { params: Promise<{ id: string }> }
           )}
         </div>
       </div>
+      {step && <TicketStepDialog ticket={ticket} step={step} onClose={() => setStep(null)} />}
     </div>
   );
 }

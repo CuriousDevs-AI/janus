@@ -59,6 +59,8 @@ DEFAULTS: dict[str, dict[Channel, bool]] = {
     "task_assigned": {"in_app": True, "push": True, "email": False},
     # A purchase requisition they raised was approved or rejected.
     "request_decided": {"in_app": True, "push": False, "email": False},
+    # A support ticket was given to them, or went past the time it was due.
+    "support_ticket": {"in_app": True, "push": True, "email": False},
 }
 KINDS = tuple(DEFAULTS)
 

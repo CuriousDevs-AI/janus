@@ -1,6 +1,9 @@
 "use client";
 
 import { actorDisplayName } from "@/lib/hr/people-access";
+import { ITPolicyList } from "@/components/it/it-policy-list";
+import type { ITPolicy } from "@/lib/it/it-records";
+import { useApi } from "@/lib/api/use-api";
 import { useCan } from "@/lib/hr/org-hooks";
 import * as React from "react";
 import { ArrowLeft, CheckCheck, Download, FileSignature, FileText, Folder, History, LockKeyhole, Search, ShieldCheck, Upload } from "lucide-react";
@@ -86,6 +89,7 @@ function DocumentCentre({ role, actorId, personal = false, signaturesOnly = fals
   const [upload, setUpload] = React.useState<{ document?: HrDocument; company?: boolean } | null>(null);
   const [templateOpen, setTemplateOpen] = React.useState(false);
   const [editingPolicy, setEditingPolicy] = React.useState<CompanyPolicy | "new" | null>(null);
+  const itPolicies = useApi<ITPolicy[]>("/it/policies");
   const manager = canManage(role);
   const policyManager = useCan(role, "policies.manage");
   const actor = employees.find((item) => item.id === actorId);
@@ -113,6 +117,7 @@ function DocumentCentre({ role, actorId, personal = false, signaturesOnly = fals
     </div>
     <div id="doc-panel" role={signaturesOnly ? undefined : "tabpanel"} aria-labelledby={signaturesOnly ? undefined : `doc-tab-${scope}`} className={`${panelClass} overflow-hidden`}>
       <div className="flex flex-wrap items-center gap-3 border-b border-border p-4"><div className="relative min-w-48 flex-1"><Search className="absolute left-3 top-2.5 size-4 text-muted-foreground" /><Input aria-label="Search documents or employees" placeholder="Search name, employee ID or document…" value={query} onChange={(event) => setQuery(event.target.value)} className="rounded-none pl-9" /></div>{scope !== "company" && <select aria-label="Filter document status" className={`${inputClass} max-w-48`} value={filter} onChange={(event) => setFilter(event.target.value)}><option value="all">All statuses</option><option value="missing">Missing</option><option value="action">Awaiting signature</option><option value="signed">Signed</option><option value="rejected">Rejected</option><option value="expired">Expired</option><option value="cancelled">Cancelled</option><option value="archived">Archived</option></select>}</div>
+      {scope === "company" && itPolicies.data && itPolicies.data.length > 0 && <section className="space-y-3 border-b border-border p-4" aria-label="IT policies"><h2 className="text-sm font-semibold">IT policies</h2><ITPolicyList policies={itPolicies.data} onChange={itPolicies.reload} /></section>}
       {scope === "company" ? <PolicyLibrary policies={policies} query={query} actorId={actorId} manager={policyManager} onOpen={openDoc} onEdit={(policy) => policy.id && (extras[policy.id]?.fileKey ? setUpload({ document: policy, company: true }) : setEditingPolicy(policy))} /> : scope === "employees" && !personal && !signaturesOnly && !currentFolderId && !query && filter === "all" ? <div className="grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-3">{folderEmployees.map((employee) => {
         const files = visible.filter((item) => item.employeeId === employee.id && item.status !== "archived"); const due = files.filter((item) => item.status === "missing").length;
         return <button key={employee.id} onClick={() => setFolderId(employee.id)} className="group border border-border p-4 text-left transition-colors hover:border-accent hover:bg-surface-2"><div className="mb-3 flex items-center justify-between"><Folder className="size-6 text-accent" /><span className="font-mono text-xs text-muted-foreground">{employee.id.toUpperCase()}</span></div><p className="font-medium">{employee.name}</p><p className="mt-1 text-xs text-muted-foreground">{employee.department} · {employee.title}</p><div className="mt-4 flex flex-wrap gap-2"><Badge variant="neutral">{files.length} documents</Badge>{due > 0 && <Badge variant="warning">{due} missing</Badge>}<span className="text-xs text-muted-foreground">{employee.status}</span></div></button>;
